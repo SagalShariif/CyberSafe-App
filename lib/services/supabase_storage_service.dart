@@ -26,6 +26,7 @@ class SupabaseStorageService {
   static const String profileImagesBucket = 'profile-images';
   static const String postImagesBucket = 'post-images';
   static const String postVideosBucket = 'post-videos';
+  static const String chatAudioBucket = 'chat-audio';
 
   SupabaseClient get _client => Supabase.instance.client;
 
@@ -151,6 +152,171 @@ class SupabaseStorageService {
       bucket: segments[publicIndex + 1],
       path: segments.sublist(publicIndex + 2).join('/'),
     );
+  }
+
+  /// Parses a Supabase signed object URL into bucket + storage path.
+  ({String bucket, String path})? parseSignedUrl(String? url) {
+    if (url == null || url.isEmpty) return null;
+
+    final uri = Uri.tryParse(url);
+    if (uri == null) return null;
+
+    final segments = uri.pathSegments;
+    final objectIndex = segments.indexOf('object');
+    if (objectIndex < 0 || objectIndex + 2 >= segments.length) return null;
+
+    final accessType = segments[objectIndex + 1];
+    if (accessType != 'sign' && accessType != 'authenticated') return null;
+
+    return (
+      bucket: segments[objectIndex + 2],
+      path: segments.sublist(objectIndex + 3).join('/'),
+    );
+  }
+
+  /// Resolves bucket + path from a public URL, signed URL, or raw storage path.
+  ({String bucket, String path})? resolveStorageLocation(
+    String? urlOrPath, {
+    String defaultBucket = chatAudioBucket,
+  }) {
+    if (urlOrPath == null || urlOrPath.isEmpty) return null;
+
+    final publicParsed = parsePublicUrl(urlOrPath);
+    if (publicParsed != null) return publicParsed;
+
+    final signedParsed = parseSignedUrl(urlOrPath);
+    if (signedParsed != null) return signedParsed;
+
+    if (urlOrPath.startsWith('http://') || urlOrPath.startsWith('https://')) {
+      return null;
+    }
+
+    return (bucket: defaultBucket, path: urlOrPath);
+  }
+
+  String voiceMessageStoragePath({
+    required String conversationId,
+    required String messageId,
+  }) {
+    return 'private-messages/$conversationId/$messageId.m4a';
+  }
+
+  Future<String> createSignedUrl({
+    required String bucket,
+    required String path,
+    int expiresInSeconds = 60 * 60 * 24 * 7,
+  }) async {
+    _ensureConfigured();
+
+    try {
+      return await _client.storage
+          .from(bucket)
+          .createSignedUrl(path, expiresInSeconds);
+    } on StorageException catch (e) {
+      throw StorageUploadException(e.message, code: e.statusCode?.toString());
+    }
+  }
+
+  Future<String> getVoicePlaybackUrl({
+    String? audioUrl,
+    String? audioStoragePath,
+  }) async {
+    if (audioStoragePath != null && audioStoragePath.isNotEmpty) {
+      return createSignedUrl(bucket: chatAudioBucket, path: audioStoragePath);
+    }
+
+    if (audioUrl != null && audioUrl.isNotEmpty) {
+      final resolved = resolveStorageLocation(audioUrl);
+      if (resolved != null) {
+        return createSignedUrl(bucket: resolved.bucket, path: resolved.path);
+      }
+      return audioUrl;
+    }
+
+    throw StorageUploadException(
+      'Voice message has no playable audio reference.',
+      code: 'missing-audio',
+    );
+  }
+
+  Future<({String signedUrl, String storagePath})> uploadVoiceMessage({
+    required String conversationId,
+    required String messageId,
+    required Uint8List bytes,
+    String? firebaseUserId,
+  }) async {
+    _ensureConfigured();
+
+    if (bytes.isEmpty) {
+      throw StorageUploadException(
+        'Recording file is empty.',
+        code: 'invalid-argument',
+      );
+    }
+
+    final uid = _requireFirebaseUserId(firebaseUserId);
+    final path = voiceMessageStoragePath(
+      conversationId: conversationId,
+      messageId: messageId,
+    );
+
+    debugPrint(
+      'supabase voice upload: bucket=$chatAudioBucket path=$path '
+      'bytes=${bytes.length} user=$uid',
+    );
+
+    try {
+      await _client.storage
+          .from(chatAudioBucket)
+          .uploadBinary(
+            path,
+            bytes,
+            fileOptions: const FileOptions(
+              contentType: 'audio/mp4',
+              upsert: false,
+            ),
+          );
+
+      final signedUrl = await createSignedUrl(
+        bucket: chatAudioBucket,
+        path: path,
+      );
+
+      debugPrint('supabase voice upload: signedUrl=$signedUrl');
+      return (signedUrl: signedUrl, storagePath: path);
+    } on StorageException catch (e) {
+      debugPrint(
+        'supabase voice upload StorageException: status=${e.statusCode} '
+        'message=${e.message}',
+      );
+      throw StorageUploadException(e.message, code: e.statusCode?.toString());
+    } catch (e, stackTrace) {
+      debugPrint('supabase voice upload error: $e');
+      debugPrint('supabase voice upload stack: $stackTrace');
+      throw StorageUploadException(e.toString(), code: 'upload-failed');
+    }
+  }
+
+  Future<void> deleteVoiceMessage({
+    String? audioUrl,
+    String? audioStoragePath,
+  }) async {
+    if (!SupabaseConfig.isConfigured) return;
+
+    final resolved = resolveStorageLocation(
+      audioStoragePath ?? audioUrl,
+      defaultBucket: chatAudioBucket,
+    );
+    if (resolved == null) return;
+
+    try {
+      await _client.storage.from(resolved.bucket).remove([resolved.path]);
+      debugPrint(
+        'supabase voice delete: bucket=${resolved.bucket} path=${resolved.path}',
+      );
+    } catch (e) {
+      debugPrint('supabase voice delete failed: $e');
+    }
   }
 
   Future<String> uploadBytes({

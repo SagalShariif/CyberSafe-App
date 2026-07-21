@@ -86,16 +86,16 @@ class NotificationPostPreview extends StatelessWidget {
     String? text,
   }) {
     final resolvedFileType = fileType?.trim();
-    final resolvedImageUrl =
-        resolvedFileType == 'image' ? fileUrl?.trim() : null;
+    final resolvedImageUrl = resolvedFileType == 'image'
+        ? fileUrl?.trim()
+        : null;
     final resolvedText = text?.trim() ?? '';
 
     if (resolvedImageUrl != null && resolvedImageUrl.isNotEmpty) {
       return _imagePreview(context, networkUrl: resolvedImageUrl);
     }
 
-    if (resolvedFileType == 'video' &&
-        (fileUrl?.trim().isNotEmpty ?? false)) {
+    if (resolvedFileType == 'video' && (fileUrl?.trim().isNotEmpty ?? false)) {
       return _mediaPlaceholder(context, Icons.play_circle_outline);
     }
 

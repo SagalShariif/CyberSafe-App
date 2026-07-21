@@ -5,8 +5,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../utils/firestore_debug.dart';
+import '../utils/local_file_helper.dart';
 
 import 'bullying_service.dart';
+import 'supabase_storage_service.dart';
 
 class ChatService {
   static String conversationId(String userA, String userB) {
@@ -202,6 +204,8 @@ class ChatService {
         transaction.set(messageRef, {
           "conversationId": conversationDocId,
 
+          "type": "text",
+
           "senderId": senderId,
 
           "receiverId": receiverId,
@@ -240,6 +244,141 @@ class ChatService {
     logOperationTiming('ChatService.sendMessage transaction', stopwatch);
 
     return messageRef.id;
+  }
+
+  static const String voiceLastMessagePreview = 'Voice message';
+
+  /// Uploads voice audio to Supabase, persists a Firestore voice message,
+  /// and updates the conversation preview. Cleans up on failure.
+  static Future<String> sendVoiceMessage({
+    required String conversationDocId,
+    required String senderId,
+    required String receiverId,
+    required String localAudioPath,
+    required int durationMs,
+  }) async {
+    if (senderId == receiverId) {
+      debugPrint(
+        'ChatService.sendVoiceMessage: blocked self-message senderId=$senderId',
+      );
+      return '';
+    }
+
+    if (durationMs <= 0) {
+      debugPrint('ChatService.sendVoiceMessage: rejected zero-duration audio');
+      return '';
+    }
+
+    final stopwatch = Stopwatch()..start();
+    final db = FirebaseFirestore.instance;
+    final convRef = _conversations.doc(conversationDocId);
+    final messageRef = convRef.collection('messages').doc();
+    final messageId = messageRef.id;
+    final messagePath = 'conversations/$conversationDocId/messages/$messageId';
+
+    debugPrint(
+      'ChatService.sendVoiceMessage: senderId=$senderId receiverId=$receiverId '
+      'conversationId=$conversationDocId path=$messagePath durationMs=$durationMs',
+    );
+
+    String? uploadedStoragePath;
+
+    try {
+      final bytes = await readLocalFileBytes(localAudioPath);
+      final upload = await SupabaseStorageService.instance.uploadVoiceMessage(
+        conversationId: conversationDocId,
+        messageId: messageId,
+        bytes: bytes,
+        firebaseUserId: senderId,
+      );
+      uploadedStoragePath = upload.storagePath;
+
+      await db.runTransaction((transaction) async {
+        final convSnap = await transaction.get(convRef);
+
+        final unread = Map<String, dynamic>.from(
+          convSnap.data()?['unreadCounts'] as Map<String, dynamic>? ?? {},
+        );
+
+        unread[receiverId] = ((unread[receiverId] as num?)?.toInt() ?? 0) + 1;
+
+        transaction.set(messageRef, {
+          'conversationId': conversationDocId,
+          'type': 'voice',
+          'senderId': senderId,
+          'receiverId': receiverId,
+          'text': '',
+          'audioUrl': upload.signedUrl,
+          'audioStoragePath': upload.storagePath,
+          'durationMs': durationMs,
+          'createdAt': FieldValue.serverTimestamp(),
+          'isRead': false,
+        });
+
+        transaction.update(convRef, {
+          'lastMessage': voiceLastMessagePreview,
+          'lastMessageSenderId': senderId,
+          'lastMessageAt': FieldValue.serverTimestamp(),
+          'unreadCounts': unread,
+        });
+      });
+
+      debugPrint('ChatService.sendVoiceMessage: success path=$messagePath');
+    } catch (e, st) {
+      debugPrint(
+        'ChatService.sendVoiceMessage ERROR path=$messagePath error=$e',
+      );
+      debugPrint('$st');
+
+      if (uploadedStoragePath != null) {
+        await SupabaseStorageService.instance.deleteVoiceMessage(
+          audioStoragePath: uploadedStoragePath,
+        );
+      }
+
+      rethrow;
+    } finally {
+      await deleteLocalFile(localAudioPath);
+    }
+
+    logOperationTiming('ChatService.sendVoiceMessage', stopwatch);
+    return messageId;
+  }
+
+  static Future<void> deleteVoiceMessage({
+    required String conversationDocId,
+    required String messageId,
+    required String currentUserId,
+    String? audioUrl,
+    String? audioStoragePath,
+  }) async {
+    final messageRef = _conversations
+        .doc(conversationDocId)
+        .collection('messages')
+        .doc(messageId);
+
+    final snap = await messageRef.get();
+    if (!snap.exists) return;
+
+    final data = snap.data() ?? {};
+    if (data['senderId']?.toString() != currentUserId) {
+      throw StateError('You can only delete your own voice messages.');
+    }
+    if (data['type']?.toString() != 'voice') {
+      throw StateError('Only voice messages can be deleted with this action.');
+    }
+
+    await SupabaseStorageService.instance.deleteVoiceMessage(
+      audioUrl: audioUrl ?? data['audioUrl']?.toString(),
+      audioStoragePath:
+          audioStoragePath ?? data['audioStoragePath']?.toString(),
+    );
+
+    await messageRef.delete();
+    debugPrint(
+      'ChatService.deleteVoiceMessage: deleted messageId=$messageId '
+      'conversationId=$conversationDocId',
+    );
   }
 
   static Future<void> finalizeMessageBullyingCheck({

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../models/conversation_model.dart';
 import '../models/message_model.dart';
@@ -60,24 +61,6 @@ class _PendingMessage {
       failed: failed ?? this.failed,
     );
   }
-}
-
-/// Local-only demo voice message — not persisted to Firestore.
-///
-/// TODO: Extend Firestore message schema with voice fields (audioUrl, durationMs).
-/// TODO: Upload recorded file to Supabase and store URL on send.
-class _DemoVoiceMessage {
-  final String id;
-  final int durationSeconds;
-  final DateTime createdAt;
-  final String senderId;
-
-  const _DemoVoiceMessage({
-    required this.id,
-    required this.durationSeconds,
-    required this.createdAt,
-    required this.senderId,
-  });
 }
 
 class _SelectedConversation {
@@ -658,9 +641,8 @@ class _ChatPanelState extends State<ChatPanel> {
   String? _initError;
   String? _cachedSenderName;
   final List<_PendingMessage> _pendingMessages = [];
-  final List<_DemoVoiceMessage> _demoVoiceMessages = [];
   bool _isVoiceRecording = false;
-  Duration _recordingDuration = Duration.zero;
+  bool _isSendingVoice = false;
 
   @override
   void initState() {
@@ -818,38 +800,93 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
-  void _startVoiceRecording() {
-    setState(() {
-      _isVoiceRecording = true;
-      _recordingDuration = Duration.zero;
-    });
+  Future<void> _startVoiceRecording() async {
+    if (_isSendingVoice || _isVoiceRecording) return;
+
+    final status = await Permission.microphone.request();
+    if (!mounted) return;
+
+    if (!status.isGranted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Microphone permission is required to record voice messages.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _isVoiceRecording = true);
   }
 
   void _cancelVoiceRecording() {
-    setState(() {
-      _isVoiceRecording = false;
-      _recordingDuration = Duration.zero;
-    });
+    setState(() => _isVoiceRecording = false);
   }
 
-  void _sendDemoVoiceMessage() {
+  Future<void> _sendVoiceMessage(String filePath, Duration duration) async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null) return;
+    if (user == null || _chatId == null) {
+      _cancelVoiceRecording();
+      return;
+    }
 
-    final durationSeconds = _recordingDuration.inSeconds.clamp(1, 9999);
+    if (duration.inMilliseconds <= 0) {
+      _cancelVoiceRecording();
+      return;
+    }
+
     setState(() {
-      _demoVoiceMessages.add(
-        _DemoVoiceMessage(
-          id: 'voice_${DateTime.now().microsecondsSinceEpoch}',
-          durationSeconds: durationSeconds,
-          createdAt: DateTime.now(),
-          senderId: user.uid,
+      _isVoiceRecording = false;
+      _isSendingVoice = true;
+    });
+
+    try {
+      await ChatService.sendVoiceMessage(
+        conversationDocId: _chatId!,
+        senderId: user.uid,
+        receiverId: widget.otherUserId,
+        localAudioPath: filePath,
+        durationMs: duration.inMilliseconds,
+      );
+      _scrollToBottom();
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Failed to send voice message: ${formatFirestoreErrorForUi(e)}',
+          ),
         ),
       );
-      _isVoiceRecording = false;
-      _recordingDuration = Duration.zero;
-    });
-    _scrollToBottom();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to send voice message: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _isSendingVoice = false);
+    }
+  }
+
+  Future<void> _deleteVoiceMessage(MessageModel message) async {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null || _chatId == null) return;
+
+    try {
+      await ChatService.deleteVoiceMessage(
+        conversationDocId: _chatId!,
+        messageId: message.id,
+        currentUserId: user.uid,
+        audioUrl: message.audioUrl,
+        audioStoragePath: message.audioStoragePath,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete voice message: $e')),
+      );
+    }
   }
 
   List<_ChatListItem> _mergeMessages(
@@ -859,10 +896,6 @@ class _ChatPanelState extends State<ChatPanel> {
 
     for (final pending in _pendingMessages) {
       items.add(_ChatListItem.pending(pending));
-    }
-
-    for (final voice in _demoVoiceMessages) {
-      items.add(_ChatListItem.demoVoice(voice));
     }
 
     for (final doc in docs) {
@@ -960,8 +993,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
               if (snapshot.connectionState == ConnectionState.waiting &&
                   !snapshot.hasData &&
-                  _pendingMessages.isEmpty &&
-                  _demoVoiceMessages.isEmpty) {
+                  _pendingMessages.isEmpty) {
                 return const Center(
                   child: CircularProgressIndicator(color: _primaryPurple),
                 );
@@ -1009,8 +1041,14 @@ class _ChatPanelState extends State<ChatPanel> {
                         if (item.isVoice) {
                           return VoiceMessageBubble(
                             isMine: isMine,
-                            durationSeconds: item.voiceDurationSeconds ?? 0,
+                            messageId: item.messageId ?? '',
+                            audioUrl: item.audioUrl,
+                            audioStoragePath: item.audioStoragePath,
+                            durationMs: item.durationMs ?? 0,
                             timeLabel: formatMessageTime(item.createdAt),
+                            onDelete: isMine && item.messageRef != null
+                                ? () => _deleteVoiceMessage(item.messageRef!)
+                                : null,
                           );
                         }
 
@@ -1035,13 +1073,18 @@ class _ChatPanelState extends State<ChatPanel> {
         _ChatInputBar(
           controller: _controller,
           isSending: _isSending,
+          isSendingVoice: _isSendingVoice,
           isVoiceRecording: _isVoiceRecording,
           onSend: _sendMessage,
           onStartVoiceRecording: _startVoiceRecording,
           onCancelVoiceRecording: _cancelVoiceRecording,
-          onSendVoiceMessage: _sendDemoVoiceMessage,
-          onRecordingDurationChanged: (duration) {
-            _recordingDuration = duration;
+          onSendVoiceMessage: _sendVoiceMessage,
+          onVoiceRecordingError: (message) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(
+              context,
+            ).showSnackBar(SnackBar(content: Text(message)));
+            _cancelVoiceRecording();
           },
         ),
       ],
@@ -1162,22 +1205,25 @@ class _ChatHeader extends StatelessWidget {
 class _ChatInputBar extends StatefulWidget {
   final TextEditingController controller;
   final bool isSending;
+  final bool isSendingVoice;
   final bool isVoiceRecording;
   final VoidCallback onSend;
-  final VoidCallback onStartVoiceRecording;
+  final Future<void> Function() onStartVoiceRecording;
   final VoidCallback onCancelVoiceRecording;
-  final VoidCallback onSendVoiceMessage;
-  final ValueChanged<Duration> onRecordingDurationChanged;
+  final Future<void> Function(String filePath, Duration duration)
+  onSendVoiceMessage;
+  final ValueChanged<String> onVoiceRecordingError;
 
   const _ChatInputBar({
     required this.controller,
     required this.isSending,
+    required this.isSendingVoice,
     required this.isVoiceRecording,
     required this.onSend,
     required this.onStartVoiceRecording,
     required this.onCancelVoiceRecording,
     required this.onSendVoiceMessage,
-    required this.onRecordingDurationChanged,
+    required this.onVoiceRecordingError,
   });
 
   @override
@@ -1243,10 +1289,11 @@ class _ChatInputBarState extends State<_ChatInputBar> {
             ),
             if (widget.isVoiceRecording)
               VoiceRecordingBar(
-                key: ValueKey('voice_rec_${widget.isVoiceRecording}'),
                 onCancel: widget.onCancelVoiceRecording,
-                onSend: widget.onSendVoiceMessage,
-                onDurationChanged: widget.onRecordingDurationChanged,
+                onSend: (filePath, duration) {
+                  unawaited(widget.onSendVoiceMessage(filePath, duration));
+                },
+                onError: widget.onVoiceRecordingError,
               )
             else
               Expanded(
@@ -1289,17 +1336,19 @@ class _ChatInputBarState extends State<_ChatInputBar> {
                 color: _primaryPurple,
                 borderRadius: BorderRadius.circular(24),
                 child: InkWell(
-                  onTap: widget.isSending
+                  onTap: widget.isSending || widget.isSendingVoice
                       ? null
                       : (_hasText
                             ? widget.onSend
-                            : widget.onStartVoiceRecording),
+                            : () {
+                                unawaited(widget.onStartVoiceRecording());
+                              }),
                   borderRadius: BorderRadius.circular(24),
                   child: SizedBox(
                     width: 44,
                     height: 44,
                     child: Center(
-                      child: widget.isSending
+                      child: widget.isSending || widget.isSendingVoice
                           ? const SizedBox(
                               width: 18,
                               height: 18,
@@ -1328,23 +1377,31 @@ class _ChatInputBarState extends State<_ChatInputBar> {
 class _ChatListItem {
   final String text;
   final String? senderId;
+  final String? messageId;
   final DateTime? createdAt;
   final bool isBullying;
   final bool failed;
   final bool isPending;
   final bool isVoice;
-  final int? voiceDurationSeconds;
+  final String? audioUrl;
+  final String? audioStoragePath;
+  final int? durationMs;
+  final MessageModel? messageRef;
   final _PendingMessage? pendingRef;
 
   _ChatListItem._({
     required this.text,
     this.senderId,
+    this.messageId,
     this.createdAt,
     this.isBullying = false,
     this.failed = false,
     this.isPending = false,
     this.isVoice = false,
-    this.voiceDurationSeconds,
+    this.audioUrl,
+    this.audioStoragePath,
+    this.durationMs,
+    this.messageRef,
     this.pendingRef,
   });
 
@@ -1359,16 +1416,6 @@ class _ChatListItem {
     );
   }
 
-  factory _ChatListItem.demoVoice(_DemoVoiceMessage voice) {
-    return _ChatListItem._(
-      text: '',
-      senderId: voice.senderId,
-      createdAt: voice.createdAt,
-      isVoice: true,
-      voiceDurationSeconds: voice.durationSeconds,
-    );
-  }
-
   factory _ChatListItem.firestore(
     QueryDocumentSnapshot<Map<String, dynamic>> doc,
     MessageModel message,
@@ -1376,8 +1423,14 @@ class _ChatListItem {
     return _ChatListItem._(
       text: message.text,
       senderId: message.senderId,
+      messageId: message.id,
       createdAt: message.createdAt,
       isBullying: message.isBullying,
+      isVoice: message.isVoice,
+      audioUrl: message.audioUrl,
+      audioStoragePath: message.audioStoragePath,
+      durationMs: message.durationMs,
+      messageRef: message,
     );
   }
 }
