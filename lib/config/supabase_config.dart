@@ -9,7 +9,8 @@ class SupabaseConfig {
   static const String url = 'https://nbiplnkkivlpmdnsczqv.supabase.co';
 
   // TODO: Replace with your Supabase anon (public) key from Dashboard → API.
-  static const String publishableKey = 'sb_publishable_qEjvxJcwYRXyGSa8Fuifwg_Qz6Ly_au';
+  static const String publishableKey =
+      'sb_publishable_qEjvxJcwYRXyGSa8Fuifwg_Qz6Ly_au';
 
   static bool get isConfigured =>
       url.isNotEmpty &&

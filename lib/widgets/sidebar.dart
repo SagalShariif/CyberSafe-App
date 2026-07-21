@@ -28,6 +28,11 @@ class SideBar extends StatelessWidget {
     Navigator.pushReplacementNamed(context, '/profile');
   }
 
+  void _openEditProfile(BuildContext context) {
+    if (inDrawer) Navigator.pop(context);
+    Navigator.pushReplacementNamed(context, '/profile');
+  }
+
   @override
   Widget build(BuildContext context) {
     final userId = FirebaseAuth.instance.currentUser?.uid;
@@ -53,6 +58,10 @@ class SideBar extends StatelessWidget {
                   final data = snapshot.data?.data();
                   final fullName = data?['fullName']?.toString() ?? '';
                   final username = data?['username']?.toString() ?? '';
+                  final email =
+                      data?['email']?.toString() ??
+                      FirebaseAuth.instance.currentUser?.email ??
+                      '';
                   final displayName = fullName.isNotEmpty
                       ? fullName
                       : (username.isNotEmpty ? username : 'User');
@@ -64,8 +73,10 @@ class SideBar extends StatelessWidget {
                   return _SidebarProfileHeader(
                     displayName: displayName,
                     username: username,
+                    email: email,
                     avatarImage: avatarImage,
                     onTap: () => _openProfile(context),
+                    onCameraTap: () => _openEditProfile(context),
                   );
                 },
               ),
@@ -216,30 +227,50 @@ class SideBar extends StatelessWidget {
 class _SidebarProfileLoading extends StatelessWidget {
   const _SidebarProfileLoading();
 
+  static const double _avatarSize = 88;
+
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final skeletonColor = colorScheme.surfaceContainerHighest;
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Column(
         children: [
-          CircleAvatar(
-            radius: 32,
-            backgroundColor: const Color(0xFF1E293B),
-            child: SizedBox(
-              width: 22,
-              height: 22,
-              child: CircularProgressIndicator(
-                strokeWidth: 2,
-                color: Theme.of(context).colorScheme.primary,
+          Container(
+            width: _avatarSize,
+            height: _avatarSize,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: skeletonColor,
+            ),
+            child: Center(
+              child: SizedBox(
+                width: 22,
+                height: 22,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: colorScheme.primary,
+                ),
               ),
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 14),
           Container(
-            width: 120,
-            height: 14,
+            width: 140,
+            height: 16,
             decoration: BoxDecoration(
-              color: const Color(0xFF1E293B),
+              color: skeletonColor,
+              borderRadius: BorderRadius.circular(8),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Container(
+            width: 100,
+            height: 12,
+            decoration: BoxDecoration(
+              color: skeletonColor,
               borderRadius: BorderRadius.circular(8),
             ),
           ),
@@ -254,22 +285,21 @@ class _SidebarProfilePlaceholder extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final titleColor = _SidebarProfileColors.primaryText(context);
+
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
       child: Column(
         children: [
-          const CircleAvatar(
-            radius: 32,
-            backgroundColor: Color(0xFF5548F5),
-            child: Icon(Icons.person, color: Colors.white),
-          ),
-          const SizedBox(height: 12),
-          const Text(
+          _SidebarProfileAvatar(size: 88, avatarImage: null),
+          const SizedBox(height: 14),
+          Text(
             'Guest',
+            textAlign: TextAlign.center,
             style: TextStyle(
-              color: Colors.white,
+              color: titleColor,
               fontSize: 18,
-              fontWeight: FontWeight.bold,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
@@ -278,22 +308,128 @@ class _SidebarProfilePlaceholder extends StatelessWidget {
   }
 }
 
+class _SidebarProfileColors {
+  static Color primaryText(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Theme.of(context).brightness == Brightness.light
+        ? colorScheme.onInverseSurface
+        : colorScheme.onSurface;
+  }
+
+  static Color mutedText(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Theme.of(context).brightness == Brightness.light
+        ? colorScheme.onInverseSurface.withValues(alpha: 0.68)
+        : colorScheme.onSurfaceVariant;
+  }
+}
+
+class _SidebarProfileAvatar extends StatelessWidget {
+  final double size;
+  final ImageProvider? avatarImage;
+
+  const _SidebarProfileAvatar({required this.size, required this.avatarImage});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: colorScheme.outlineVariant.withValues(alpha: 0.45),
+          width: 2,
+        ),
+      ),
+      child: ClipOval(
+        child: avatarImage != null
+            ? Image(
+                image: avatarImage!,
+                fit: BoxFit.cover,
+                width: size,
+                height: size,
+              )
+            : ColoredBox(
+                color: colorScheme.primary,
+                child: Icon(
+                  Icons.person,
+                  size: size * 0.44,
+                  color: colorScheme.onPrimary,
+                ),
+              ),
+      ),
+    );
+  }
+}
+
+class _SidebarCameraBadge extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _SidebarCameraBadge({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    const badgeSize = 28.0;
+
+    return Material(
+      color: colorScheme.primary,
+      shape: CircleBorder(
+        side: BorderSide(color: colorScheme.surface, width: 2),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        customBorder: const CircleBorder(),
+        child: SizedBox(
+          width: badgeSize,
+          height: badgeSize,
+          child: Icon(
+            Icons.camera_alt_outlined,
+            size: 14,
+            color: colorScheme.onPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SidebarProfileHeader extends StatelessWidget {
   final String displayName;
   final String username;
+  final String email;
   final ImageProvider? avatarImage;
   final VoidCallback onTap;
+  final VoidCallback onCameraTap;
 
   const _SidebarProfileHeader({
     required this.displayName,
     required this.username,
+    required this.email,
     required this.avatarImage,
     required this.onTap,
+    required this.onCameraTap,
   });
+
+  static const double _avatarSize = 88;
+
+  String get _subtitle {
+    final trimmedUsername = username.trim();
+    if (trimmedUsername.isNotEmpty) return '@$trimmedUsername';
+    final trimmedEmail = email.trim();
+    if (trimmedEmail.isNotEmpty) return trimmedEmail;
+    return '';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final showUsername = username.trim().isNotEmpty;
+    final subtitle = _subtitle;
+    final titleColor = _SidebarProfileColors.primaryText(context);
+    final mutedColor = _SidebarProfileColors.mutedText(context);
 
     return Material(
       color: Colors.transparent,
@@ -301,59 +437,77 @@ class _SidebarProfileHeader extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-          child: Column(
-            children: [
-              CircleAvatar(
-                radius: 32,
-                backgroundColor: const Color(0xFF5548F5),
-                backgroundImage: avatarImage,
-                child: avatarImage == null
-                    ? Text(
-                        userInitials(displayName),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 21,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      )
-                    : null,
-              ),
-              const SizedBox(height: 12),
-              Text(
-                displayName,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 17,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              if (showUsername) ...[
-                const SizedBox(height: 4),
-                Text(
-                  '@$username',
-                  textAlign: TextAlign.center,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xFF94A3B8),
-                    fontSize: 13,
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final useHorizontalLayout = constraints.maxWidth >= 300;
+
+              final avatar = Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.bottomRight,
+                children: [
+                  _SidebarProfileAvatar(
+                    size: _avatarSize,
+                    avatarImage: avatarImage,
                   ),
-                ),
-              ],
-              const SizedBox(height: 8),
-              const Text(
-                'View Profile',
-                style: TextStyle(
-                  color: Color(0xFF5548F5),
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
+                  Positioned(
+                    right: 2,
+                    bottom: 2,
+                    child: _SidebarCameraBadge(onTap: onCameraTap),
+                  ),
+                ],
+              );
+
+              final textColumn = Column(
+                crossAxisAlignment: useHorizontalLayout
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    displayName,
+                    textAlign: useHorizontalLayout
+                        ? TextAlign.start
+                        : TextAlign.center,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: titleColor,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w700,
+                      height: 1.2,
+                    ),
+                  ),
+                  if (subtitle.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle,
+                      textAlign: useHorizontalLayout
+                          ? TextAlign.start
+                          : TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: mutedColor, fontSize: 13),
+                    ),
+                  ],
+                ],
+              );
+
+              if (useHorizontalLayout) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    avatar,
+                    const SizedBox(width: 14),
+                    Expanded(child: textColumn),
+                  ],
+                );
+              }
+
+              return Column(
+                children: [avatar, const SizedBox(height: 14), textColumn],
+              );
+            },
           ),
         ),
       ),

@@ -7,8 +7,12 @@ class AuthService {
   static String? get currentUserId => currentUser?.uid;
 
   static Future<void> signOut() async {
-    debugPrint('AuthService.signOut: signing out ${currentUserId ?? "no user"}');
+    debugPrint(
+      'AuthService.signOut: signing out ${currentUserId ?? "no user"}',
+    );
     await FirebaseAuth.instance.signOut();
-    debugPrint('AuthService.signOut: complete, currentUser=${currentUser?.uid}');
+    debugPrint(
+      'AuthService.signOut: complete, currentUser=${currentUser?.uid}',
+    );
   }
 }

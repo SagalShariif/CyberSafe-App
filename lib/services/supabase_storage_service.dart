@@ -41,7 +41,10 @@ class SupabaseStorageService {
   String _requireFirebaseUserId([String? firebaseUserId]) {
     final uid = firebaseUserId ?? FirebaseAuth.instance.currentUser?.uid;
     if (uid == null || uid.isEmpty) {
-      throw StorageUploadException('User not logged in', code: 'unauthenticated');
+      throw StorageUploadException(
+        'User not logged in',
+        code: 'unauthenticated',
+      );
     }
     return uid;
   }
@@ -170,21 +173,23 @@ class SupabaseStorageService {
     final isVideo = _isVideoBucket(bucket);
     final path = _safeStoragePath(uid, fileName, isVideo: isVideo);
     final safeExtension = path.split('.').last;
-    final contentType = _contentTypeForExtension(safeExtension) ??
+    final contentType =
+        _contentTypeForExtension(safeExtension) ??
         (isVideo ? 'video/mp4' : 'image/jpeg');
 
     onProgress?.call(0.0);
-    debugPrint('supabase upload: bucket=$bucket path=$path bytes=${bytes.length}');
+    debugPrint(
+      'supabase upload: bucket=$bucket path=$path bytes=${bytes.length}',
+    );
 
     try {
-      await _client.storage.from(bucket).uploadBinary(
-        path,
-        bytes,
-        fileOptions: FileOptions(
-          contentType: contentType,
-          upsert: false,
-        ),
-      );
+      await _client.storage
+          .from(bucket)
+          .uploadBinary(
+            path,
+            bytes,
+            fileOptions: FileOptions(contentType: contentType, upsert: false),
+          );
 
       onProgress?.call(1.0);
 
@@ -195,10 +200,7 @@ class SupabaseStorageService {
       debugPrint(
         'supabase upload StorageException: status=${e.statusCode} message=${e.message}',
       );
-      throw StorageUploadException(
-        e.message,
-        code: e.statusCode?.toString(),
-      );
+      throw StorageUploadException(e.message, code: e.statusCode?.toString());
     } catch (e, stackTrace) {
       debugPrint('supabase upload error: $e');
       debugPrint('supabase upload stack: $stackTrace');

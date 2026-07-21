@@ -1,12 +1,8 @@
 import 'dart:async';
 
-
-
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import 'package:flutter/foundation.dart';
-
-
 
 import '../utils/firestore_debug.dart';
 
@@ -16,21 +12,15 @@ import 'notification_service.dart';
 
 import 'user_service.dart';
 
-
-
 class CommentService {
-
   static const int commentsLimit = 100;
 
-  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _myCommentsStreams =
-      {};
-
-
+  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
+  _myCommentsStreams = {};
 
   /// Saves comment immediately; AI check runs in background via [finalizeBullyingCheck].
 
   static Future<String> addComment({
-
     required String postId,
 
     required String userId,
@@ -54,21 +44,17 @@ class CommentService {
     String? postFileType,
 
     String? userName,
-
   }) async {
-
     final stopwatch = Stopwatch()..start();
 
-    final resolvedUserName = userName ?? await UserService.getDisplayName(userId);
+    final resolvedUserName =
+        userName ?? await UserService.getDisplayName(userId);
 
     final db = FirebaseFirestore.instance;
-
-
 
     final commentRef = db.collection("comments").doc();
 
     await commentRef.set({
-
       "postId": postId,
 
       "userId": userId,
@@ -86,22 +72,13 @@ class CommentService {
       "confidence": confidence,
 
       "createdAt": FieldValue.serverTimestamp(),
-
     });
-
-
 
     await db.collection("posts").doc(postId).update({
-
       "commentsCount": FieldValue.increment(1),
-
     });
 
-
-
     logOperationTiming('CommentService.addComment', stopwatch);
-
-
 
     if (postOwnerId != null && postOwnerId != userId) {
       final excerpt = postTextExcerpt(text);
@@ -109,33 +86,32 @@ class CommentService {
           ? "$resolvedUserName commented on your post"
           : "$resolvedUserName commented on your post: $excerpt";
 
-      unawaited(NotificationService.createNotification(
-        recipientId: postOwnerId,
-        senderId: userId,
-        senderName: resolvedUserName,
-        type: "comment",
-        postId: postId,
-        commentId: commentRef.id,
-        postFileUrl: postFileUrl,
-        postFileType: postFileType,
-        message: message,
-        notificationId: NotificationService.commentNotificationId(postId, commentRef.id),
-        creationLocation: 'CommentService.addComment',
-      ));
+      unawaited(
+        NotificationService.createNotification(
+          recipientId: postOwnerId,
+          senderId: userId,
+          senderName: resolvedUserName,
+          type: "comment",
+          postId: postId,
+          commentId: commentRef.id,
+          postFileUrl: postFileUrl,
+          postFileType: postFileType,
+          message: message,
+          notificationId: NotificationService.commentNotificationId(
+            postId,
+            commentRef.id,
+          ),
+          creationLocation: 'CommentService.addComment',
+        ),
+      );
     }
 
-
-
     return commentRef.id;
-
   }
-
-
 
   /// Runs bullying detection and updates the saved comment document.
 
   static Future<void> finalizeBullyingCheck({
-
     required String commentId,
 
     required String postId,
@@ -143,37 +119,29 @@ class CommentService {
     required String userId,
 
     required String text,
-
   }) async {
-
     final stopwatch = Stopwatch()..start();
 
     try {
-
       final result = await BullyingService.predict(text);
 
       final isBullying = result["is_bullying"] == true;
 
+      await FirebaseFirestore.instance
+          .collection("comments")
+          .doc(commentId)
+          .update({
+            "isBullying": isBullying,
 
+            "pendingAiCheck": false,
 
-      await FirebaseFirestore.instance.collection("comments").doc(commentId).update({
+            "prediction": result["prediction"],
 
-        "isBullying": isBullying,
-
-        "pendingAiCheck": false,
-
-        "prediction": result["prediction"],
-
-        "confidence": result["confidence"],
-
-      });
-
-
+            "confidence": result["confidence"],
+          });
 
       if (isBullying) {
-
         await FirebaseFirestore.instance.collection("blocked_comments").add({
-
           "postId": postId,
 
           "userId": userId,
@@ -187,50 +155,34 @@ class CommentService {
           "confidence": result["confidence"],
 
           "createdAt": FieldValue.serverTimestamp(),
-
         });
-
       }
 
-
-
       logOperationTiming('CommentService.finalizeBullyingCheck', stopwatch);
-
     } catch (e) {
-
       debugPrint('CommentService.finalizeBullyingCheck error: $e');
 
-      await FirebaseFirestore.instance.collection("comments").doc(commentId).update({
-
-        "pendingAiCheck": false,
-
-      });
-
+      await FirebaseFirestore.instance
+          .collection("comments")
+          .doc(commentId)
+          .update({"pendingAiCheck": false});
     }
-
   }
 
-
-
-  static Stream<QuerySnapshot<Map<String, dynamic>>> commentsForPost(String postId) {
-
+  static Stream<QuerySnapshot<Map<String, dynamic>>> commentsForPost(
+    String postId,
+  ) {
     return FirebaseFirestore.instance
-
         .collection("comments")
-
         .where("postId", isEqualTo: postId)
-
         .orderBy("createdAt", descending: false)
-
         .limit(commentsLimit)
-
         .snapshots();
-
   }
 
-
-
-  static Stream<QuerySnapshot<Map<String, dynamic>>> myCommentsStream(String userId) {
+  static Stream<QuerySnapshot<Map<String, dynamic>>> myCommentsStream(
+    String userId,
+  ) {
     return _myCommentsStreams.putIfAbsent(userId, () {
       debugPrint('CommentService.myCommentsStream: userId=$userId');
       return FirebaseFirestore.instance
@@ -241,7 +193,4 @@ class CommentService {
           .snapshots();
     });
   }
-
 }
-
-

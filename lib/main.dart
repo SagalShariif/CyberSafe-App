@@ -4,8 +4,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'firebase_options.dart';
 import 'config/supabase_config.dart';
 
-import 'pages/login_page.dart';
 import 'pages/register_page.dart';
+import 'widgets/auth_gate.dart';
 import 'pages/feed_page.dart';
 import 'pages/create_post_page.dart';
 import 'pages/profile_page.dart';
@@ -58,9 +58,9 @@ class CyberSafeApp extends StatelessWidget {
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
           themeMode: ThemeController.instance.themeMode,
-          initialRoute: '/login',
+          home: const AuthGate(),
           routes: {
-            '/login': (context) => const LoginPage(),
+            '/login': (context) => const AuthGate(),
             '/register': (context) => const RegisterPage(),
             '/feed': (context) => const FeedPage(),
             '/create-post': (context) => const CreatePostPage(),

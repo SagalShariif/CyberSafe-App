@@ -13,11 +13,7 @@ class ProfilePostCard extends StatelessWidget {
   final String postId;
   final Map<String, dynamic> post;
 
-  const ProfilePostCard({
-    super.key,
-    required this.postId,
-    required this.post,
-  });
+  const ProfilePostCard({super.key, required this.postId, required this.post});
 
   String formatPostTime(dynamic timestamp) {
     if (timestamp == null) return "Just now";
@@ -58,9 +54,9 @@ class ProfilePostCard extends StatelessWidget {
     await PostService().deletePost(postId);
 
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text("Post deleted")),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text("Post deleted")));
   }
 
   void editPost(BuildContext context) {
@@ -88,16 +84,14 @@ class ProfilePostCard extends StatelessWidget {
               await FirebaseFirestore.instance
                   .collection("posts")
                   .doc(postId)
-                  .update({
-                "text": controller.text.trim(),
-              });
+                  .update({"text": controller.text.trim()});
 
               if (!context.mounted) return;
               Navigator.pop(context);
 
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(content: Text("Post updated")),
-              );
+              ScaffoldMessenger.of(
+                context,
+              ).showSnackBar(const SnackBar(content: Text("Post updated")));
             },
             child: const Text("Save"),
           ),
@@ -115,10 +109,15 @@ class ProfilePostCard extends StatelessWidget {
     required String postId,
     required Map<String, dynamic> post,
   }) {
-    ProfilePostCard(postId: postId, post: post)._openPostDetailsInternal(context);
+    ProfilePostCard(
+      postId: postId,
+      post: post,
+    )._openPostDetailsInternal(context);
   }
 
   void _openPostDetailsInternal(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
     final isMobile =
         MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
 
@@ -126,14 +125,17 @@ class ProfilePostCard extends StatelessWidget {
       Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute(
           builder: (context) => Scaffold(
-            backgroundColor: Colors.white,
+            backgroundColor: colorScheme.surface,
             appBar: AppBar(
-              backgroundColor: Colors.white,
-              foregroundColor: const Color(0xFF262626),
+              backgroundColor: colorScheme.surface,
+              foregroundColor: colorScheme.onSurface,
               elevation: 0,
               title: Text(
                 post["userName"] ?? "Post",
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                style: TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: colorScheme.onSurface,
+                ),
               ),
             ),
             body: _ProfilePostDetailBody(
@@ -177,6 +179,7 @@ class ProfilePostCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     final fileType = post["fileType"];
     final fileBase64 = post["fileBase64"];
     final fileUrl = post["fileUrl"]?.toString() ?? "";
@@ -184,22 +187,16 @@ class ProfilePostCard extends StatelessWidget {
     final hasImageUrl = fileType == "image" && fileUrl.isNotEmpty;
 
     return Material(
-      color: const Color(0xFFFAFAFA),
+      color: colorScheme.surfaceContainerHighest,
       child: InkWell(
         onTap: () => openPostDetails(context),
         child: Stack(
           fit: StackFit.expand,
           children: [
             if (fileType == "image" && fileBase64 != null)
-              Image.memory(
-                base64Decode(fileBase64),
-                fit: BoxFit.cover,
-              )
+              Image.memory(base64Decode(fileBase64), fit: BoxFit.cover)
             else if (hasImageUrl)
-              Image.network(
-                fileUrl,
-                fit: BoxFit.cover,
-              )
+              Image.network(fileUrl, fit: BoxFit.cover)
             else if (fileType == "video")
               Container(
                 color: const Color(0xFF1A1A2E),
@@ -217,10 +214,7 @@ class ProfilePostCard extends StatelessWidget {
                   gradient: LinearGradient(
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF667EEA),
-                      Color(0xFF764BA2),
-                    ],
+                    colors: [Color(0xFF667EEA), Color(0xFF764BA2)],
                   ),
                 ),
                 padding: const EdgeInsets.all(16),
@@ -247,15 +241,11 @@ class ProfilePostCard extends StatelessWidget {
                   Icons.videocam,
                   color: Colors.white,
                   size: 18,
-                  shadows: [
-                    Shadow(
-                      color: Colors.black45,
-                      blurRadius: 4,
-                    ),
-                  ],
+                  shadows: [Shadow(color: Colors.black45, blurRadius: 4)],
                 ),
               )
-            else if (fileType != "image" || (fileBase64 == null && !hasImageUrl))
+            else if (fileType != "image" ||
+                (fileBase64 == null && !hasImageUrl))
               Positioned(
                 top: 8,
                 right: 8,
@@ -263,12 +253,7 @@ class ProfilePostCard extends StatelessWidget {
                   Icons.article_outlined,
                   color: Colors.white,
                   size: 16,
-                  shadows: [
-                    Shadow(
-                      color: Colors.black45,
-                      blurRadius: 4,
-                    ),
-                  ],
+                  shadows: [Shadow(color: Colors.black45, blurRadius: 4)],
                 ),
               ),
           ],
@@ -295,7 +280,7 @@ class _ProfilePostDetailBody extends StatelessWidget {
     required this.onDelete,
   });
 
-  Widget _mediaPreview() {
+  Widget _mediaPreview(BuildContext context) {
     final fileType = post["fileType"];
     final fileBase64 = post["fileBase64"];
     final fileUrl = post["fileUrl"]?.toString() ?? "";
@@ -337,8 +322,12 @@ class _ProfilePostDetailBody extends StatelessWidget {
       );
     }
 
-    return const Center(
-      child: Icon(Icons.article_outlined, size: 90, color: Color(0xFF5548F5)),
+    return Center(
+      child: Icon(
+        Icons.article_outlined,
+        size: 90,
+        color: Theme.of(context).colorScheme.primary,
+      ),
     );
   }
 
@@ -346,6 +335,8 @@ class _ProfilePostDetailBody extends StatelessWidget {
     return StreamBuilder<QuerySnapshot>(
       stream: CommentService.commentsForPost(postId),
       builder: (context, snapshot) {
+        final colorScheme = Theme.of(context).colorScheme;
+
         if (snapshot.hasError) {
           logFirestoreStreamError(
             'comments query (postId=$postId)',
@@ -359,20 +350,17 @@ class _ProfilePostDetailBody extends StatelessWidget {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text(
+                  Text(
                     "Failed to load comments",
                     style: TextStyle(
-                      color: Colors.grey,
+                      color: colorScheme.onSurfaceVariant,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
                   const SizedBox(height: 8),
                   SelectableText(
                     errorMessage,
-                    style: const TextStyle(
-                      color: Colors.red,
-                      fontSize: 12,
-                    ),
+                    style: TextStyle(color: colorScheme.error, fontSize: 12),
                     textAlign: TextAlign.center,
                   ),
                 ],
@@ -387,7 +375,12 @@ class _ProfilePostDetailBody extends StatelessWidget {
         }
 
         if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-          return const Center(child: Text("No comments yet."));
+          return Center(
+            child: Text(
+              "No comments yet.",
+              style: TextStyle(color: colorScheme.onSurfaceVariant),
+            ),
+          );
         }
 
         final comments = snapshot.data!.docs;
@@ -409,7 +402,10 @@ class _ProfilePostDetailBody extends StatelessWidget {
     );
   }
 
-  Widget _buildDetailContent() {
+  Widget _buildDetailContent(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     return Padding(
       padding: EdgeInsets.all(isMobile ? 16 : 24),
       child: Column(
@@ -417,9 +413,12 @@ class _ProfilePostDetailBody extends StatelessWidget {
         children: [
           Row(
             children: [
-              const CircleAvatar(
-                backgroundColor: Color(0xFFE0E7FF),
-                child: Icon(Icons.person),
+              CircleAvatar(
+                backgroundColor: colorScheme.primaryContainer,
+                child: Icon(
+                  Icons.person,
+                  color: colorScheme.onPrimaryContainer,
+                ),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -428,11 +427,16 @@ class _ProfilePostDetailBody extends StatelessWidget {
                   children: [
                     Text(
                       post["userName"] ?? "Unknown User",
-                      style: const TextStyle(fontWeight: FontWeight.bold),
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.bold,
+                        color: colorScheme.onSurface,
+                      ),
                     ),
                     Text(
                       formatPostTime(post["createdAt"]),
-                      style: const TextStyle(color: Colors.grey, fontSize: 13),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onSurfaceVariant,
+                      ),
                     ),
                   ],
                 ),
@@ -452,24 +456,35 @@ class _ProfilePostDetailBody extends StatelessWidget {
           const SizedBox(height: 20),
           Text(
             post["text"] ?? "",
-            style: const TextStyle(fontSize: 16),
+            style: theme.textTheme.bodyLarge?.copyWith(
+              color: colorScheme.onSurface,
+            ),
           ),
           const SizedBox(height: 20),
           Row(
             children: [
-              const Icon(Icons.favorite_border),
+              Icon(Icons.favorite_border, color: colorScheme.onSurfaceVariant),
               const SizedBox(width: 6),
-              Text("${post["likes"] ?? 0} likes"),
+              Text(
+                "${post["likes"] ?? 0} likes",
+                style: TextStyle(color: colorScheme.onSurface),
+              ),
               const SizedBox(width: 22),
-              const Icon(Icons.comment_outlined),
+              Icon(Icons.comment_outlined, color: colorScheme.onSurfaceVariant),
               const SizedBox(width: 6),
-              Text("${post["commentsCount"] ?? 0} comments"),
+              Text(
+                "${post["commentsCount"] ?? 0} comments",
+                style: TextStyle(color: colorScheme.onSurface),
+              ),
             ],
           ),
-          const Divider(height: 32),
-          const Text(
+          Divider(height: 32, color: theme.dividerColor),
+          Text(
             "Comments",
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            style: theme.textTheme.titleMedium?.copyWith(
+              fontWeight: FontWeight.bold,
+              color: colorScheme.onSurface,
+            ),
           ),
           const SizedBox(height: 12),
         ],
@@ -479,6 +494,8 @@ class _ProfilePostDetailBody extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     if (isMobile) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -486,11 +503,11 @@ class _ProfilePostDetailBody extends StatelessWidget {
           Container(
             height: 280,
             width: double.infinity,
-            color: const Color(0xFFF1F4FF),
-            child: _mediaPreview(),
+            color: colorScheme.surfaceContainerHighest,
+            child: _mediaPreview(context),
           ),
-          _buildDetailContent(),
-          const Divider(height: 1),
+          _buildDetailContent(context),
+          Divider(height: 1, color: Theme.of(context).dividerColor),
           Expanded(child: _buildCommentsList()),
         ],
       );
@@ -501,13 +518,13 @@ class _ProfilePostDetailBody extends StatelessWidget {
         Expanded(
           flex: 5,
           child: Container(
-            decoration: const BoxDecoration(
-              color: Color(0xFFF1F4FF),
-              borderRadius: BorderRadius.horizontal(
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest,
+              borderRadius: const BorderRadius.horizontal(
                 left: Radius.circular(24),
               ),
             ),
-            child: _mediaPreview(),
+            child: _mediaPreview(context),
           ),
         ),
         Expanded(
@@ -515,7 +532,7 @@ class _ProfilePostDetailBody extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              _buildDetailContent(),
+              _buildDetailContent(context),
               Expanded(child: _buildCommentsList()),
             ],
           ),

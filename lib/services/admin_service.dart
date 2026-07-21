@@ -2,7 +2,10 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 class AdminService {
   static Future<bool> isAdmin(String userId) async {
-    final doc = await FirebaseFirestore.instance.collection("users").doc(userId).get();
+    final doc = await FirebaseFirestore.instance
+        .collection("users")
+        .doc(userId)
+        .get();
     final data = doc.data();
     if (data == null) return false;
     return data["isAdmin"] == true;
@@ -14,10 +17,10 @@ class AdminService {
         .doc(userId)
         .snapshots()
         .map((snap) {
-      final data = snap.data();
-      if (data == null) return false;
-      return data["isAdmin"] == true;
-    });
+          final data = snap.data();
+          if (data == null) return false;
+          return data["isAdmin"] == true;
+        });
   }
 
   static Future<Map<String, int>> getStats() async {
@@ -71,9 +74,9 @@ class AdminService {
 
       if (snap.docs.isNotEmpty) {
         await snap.docs.first.reference.delete();
-        await FirebaseFirestore.instance.collection("posts").doc(postId).update({
-          "commentsCount": FieldValue.increment(-1),
-        });
+        await FirebaseFirestore.instance.collection("posts").doc(postId).update(
+          {"commentsCount": FieldValue.increment(-1)},
+        );
       }
     }
     await dismissReport(blockedCommentId);

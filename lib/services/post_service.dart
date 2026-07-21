@@ -127,8 +127,8 @@ class PostService {
         .snapshots();
   }
 
-  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _userPostsStreams =
-      {};
+  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
+  _userPostsStreams = {};
 
   /// Resolves the author UID from a post document, supporting legacy field names.
   static String? authorIdFromPost(Map<String, dynamic> post) {
@@ -139,7 +139,31 @@ class PostService {
     return null;
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> userPostsStream(String userId) {
+  static final Map<String, Future<Map<String, dynamic>?>> _postFetchCache = {};
+
+  /// One-shot cached fetch for notification previews and deep links.
+  static Future<Map<String, dynamic>?> fetchPostOnce(String postId) {
+    if (postId.isEmpty) {
+      return Future.value(null);
+    }
+    return _postFetchCache.putIfAbsent(postId, () async {
+      try {
+        final snap = await FirebaseFirestore.instance
+            .collection('posts')
+            .doc(postId)
+            .get();
+        if (!snap.exists) return null;
+        return snap.data();
+      } catch (e) {
+        _postFetchCache.remove(postId);
+        rethrow;
+      }
+    });
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> userPostsStream(
+    String userId,
+  ) {
     return _userPostsStreams.putIfAbsent(userId, () {
       debugPrint('PostService.userPostsStream: userId=$userId');
       return FirebaseFirestore.instance

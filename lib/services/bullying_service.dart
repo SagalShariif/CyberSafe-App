@@ -36,12 +36,8 @@ class BullyingService {
     final response = await http
         .post(
           Uri.parse("$baseUrl/predict"),
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: jsonEncode({
-            "text": text,
-          }),
+          headers: {"Content-Type": "application/json"},
+          body: jsonEncode({"text": text}),
         )
         .timeout(const Duration(seconds: 8));
 

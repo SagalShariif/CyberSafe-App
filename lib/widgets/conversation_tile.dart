@@ -29,7 +29,9 @@ class ConversationTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: isSelected ? primaryPurple.withValues(alpha: 0.08) : Colors.transparent,
+      color: isSelected
+          ? primaryPurple.withValues(alpha: 0.08)
+          : Colors.transparent,
       child: InkWell(
         onTap: onTap,
         child: Padding(
@@ -47,7 +49,9 @@ class ConversationTile extends StatelessWidget {
                       backgroundImage: avatarImage,
                       child: avatarImage == null
                           ? Text(
-                              displayName.isNotEmpty ? displayName[0].toUpperCase() : '?',
+                              displayName.isNotEmpty
+                                  ? displayName[0].toUpperCase()
+                                  : '?',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontWeight: FontWeight.w700,
@@ -56,20 +60,20 @@ class ConversationTile extends StatelessWidget {
                             )
                           : null,
                     ),
-                  if (isOnline)
-                    Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: Container(
-                        width: 12,
-                        height: 12,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF22C55E),
-                          shape: BoxShape.circle,
-                          border: Border.all(color: Colors.white, width: 2),
+                    if (isOnline)
+                      Positioned(
+                        right: 0,
+                        bottom: 0,
+                        child: Container(
+                          width: 12,
+                          height: 12,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF22C55E),
+                            shape: BoxShape.circle,
+                            border: Border.all(color: Colors.white, width: 2),
+                          ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -88,7 +92,9 @@ class ConversationTile extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontWeight: unreadCount > 0 ? FontWeight.w700 : FontWeight.w600,
+                                fontWeight: unreadCount > 0
+                                    ? FontWeight.w700
+                                    : FontWeight.w600,
                                 fontSize: 15,
                                 color: const Color(0xFF0F172A),
                               ),
@@ -103,8 +109,9 @@ class ConversationTile extends StatelessWidget {
                               color: unreadCount > 0
                                   ? primaryPurple
                                   : const Color(0xFF94A3B8),
-                              fontWeight:
-                                  unreadCount > 0 ? FontWeight.w600 : FontWeight.w400,
+                              fontWeight: unreadCount > 0
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
                             ),
                           ),
                       ],
@@ -124,15 +131,19 @@ class ConversationTile extends StatelessWidget {
                               color: unreadCount > 0
                                   ? const Color(0xFF334155)
                                   : const Color(0xFF64748B),
-                              fontWeight:
-                                  unreadCount > 0 ? FontWeight.w500 : FontWeight.w400,
+                              fontWeight: unreadCount > 0
+                                  ? FontWeight.w500
+                                  : FontWeight.w400,
                             ),
                           ),
                         ),
                         if (unreadCount > 0)
                           Container(
                             margin: const EdgeInsets.only(left: 8),
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
                             decoration: BoxDecoration(
                               color: primaryPurple,
                               borderRadius: BorderRadius.circular(12),

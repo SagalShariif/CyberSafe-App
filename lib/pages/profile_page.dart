@@ -267,6 +267,8 @@ class _ProfilePageState extends State<ProfilePage> {
         final coverImageBase64 = data?["coverImageBase64"] ?? "";
         final followersCount = data?["followersCount"] ?? 0;
         final followingCount = data?["followingCount"] ?? 0;
+        final theme = Theme.of(context);
+        final colorScheme = theme.colorScheme;
 
         return SingleChildScrollView(
           child: Center(
@@ -291,6 +293,7 @@ class _ProfilePageState extends State<ProfilePage> {
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
                               _buildAvatar(
+                                context: context,
                                 fullName: fullName,
                                 profileImageUrl: profileImageUrl,
                                 profileImageBase64: profileImageBase64,
@@ -299,6 +302,7 @@ class _ProfilePageState extends State<ProfilePage> {
                               const Spacer(),
                               if (!isOwnProfile)
                                 _buildOtherUserActions(
+                                  context: context,
                                   currentUserId: currentUserId,
                                   targetUserId: targetUserId,
                                   targetUserName: fullName,
@@ -307,9 +311,9 @@ class _ProfilePageState extends State<ProfilePage> {
                                 OutlinedButton(
                                   onPressed: () => editProfile(fullName, bio),
                                   style: OutlinedButton.styleFrom(
-                                    foregroundColor: const Color(0xFF262626),
-                                    side: const BorderSide(
-                                      color: Color(0xFFDBDBDB),
+                                    foregroundColor: colorScheme.onSurface,
+                                    side: BorderSide(
+                                      color: colorScheme.outlineVariant,
                                     ),
                                     padding: const EdgeInsets.symmetric(
                                       horizontal: 16,
@@ -334,10 +338,9 @@ class _ProfilePageState extends State<ProfilePage> {
                         const SizedBox(height: 4),
                         Text(
                           fullName,
-                          style: const TextStyle(
-                            fontSize: 20,
+                          style: theme.textTheme.titleLarge?.copyWith(
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF262626),
+                            color: colorScheme.onSurface,
                             letterSpacing: -0.3,
                           ),
                         ),
@@ -345,9 +348,8 @@ class _ProfilePageState extends State<ProfilePage> {
                           const SizedBox(height: 2),
                           Text(
                             email,
-                            style: const TextStyle(
-                              color: Color(0xFF737373),
-                              fontSize: 14,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ],
@@ -355,27 +357,24 @@ class _ProfilePageState extends State<ProfilePage> {
                           const SizedBox(height: 2),
                           Text(
                             '@$username',
-                            style: const TextStyle(
-                              color: Color(0xFF737373),
-                              fontSize: 14,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ] else if (!isOwnProfile && email.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           Text(
                             email,
-                            style: const TextStyle(
-                              color: Color(0xFF737373),
-                              fontSize: 14,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: colorScheme.onSurfaceVariant,
                             ),
                           ),
                         ],
                         const SizedBox(height: 14),
                         Text(
                           bio,
-                          style: const TextStyle(
-                            color: Color(0xFF262626),
-                            fontSize: 14,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: colorScheme.onSurface,
                             height: 1.45,
                           ),
                         ),
@@ -396,9 +395,14 @@ class _ProfilePageState extends State<ProfilePage> {
 
                             return Row(
                               children: [
-                                _inlineStat(postCount.toString(), "posts"),
+                                _inlineStat(
+                                  context,
+                                  postCount.toString(),
+                                  "posts",
+                                ),
                                 const SizedBox(width: 28),
                                 _inlineStat(
+                                  context,
                                   followersCount.toString(),
                                   "followers",
                                   onTap: () {
@@ -418,6 +422,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                 ),
                                 const SizedBox(width: 28),
                                 _inlineStat(
+                                  context,
                                   followingCount.toString(),
                                   "following",
                                   onTap: () {
@@ -444,11 +449,7 @@ class _ProfilePageState extends State<ProfilePage> {
                     ),
                   ),
                   const SizedBox(height: 24),
-                  const Divider(
-                    height: 1,
-                    thickness: 1,
-                    color: Color(0xFFDBDBDB),
-                  ),
+                  Divider(height: 1, thickness: 1, color: theme.dividerColor),
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 12),
                     child: Row(
@@ -459,29 +460,28 @@ class _ProfilePageState extends State<ProfilePage> {
                             horizontal: 4,
                             vertical: 8,
                           ),
-                          decoration: const BoxDecoration(
+                          decoration: BoxDecoration(
                             border: Border(
                               bottom: BorderSide(
-                                color: Color(0xFF262626),
+                                color: colorScheme.onSurface,
                                 width: 1.5,
                               ),
                             ),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
-                            children: const [
+                            children: [
                               Icon(
                                 Icons.grid_on_rounded,
                                 size: 14,
-                                color: Color(0xFF262626),
+                                color: colorScheme.onSurface,
                               ),
-                              SizedBox(width: 6),
+                              const SizedBox(width: 6),
                               Text(
                                 "POSTS",
-                                style: TextStyle(
-                                  fontSize: 12,
+                                style: theme.textTheme.labelSmall?.copyWith(
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF262626),
+                                  color: colorScheme.onSurface,
                                   letterSpacing: 1,
                                 ),
                               ),
@@ -505,7 +505,9 @@ class _ProfilePageState extends State<ProfilePage> {
                           child: Center(
                             child: Text(
                               'Unable to load posts. Please try again.',
-                              style: const TextStyle(color: Color(0xFF64748B)),
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                              ),
                               textAlign: TextAlign.center,
                             ),
                           ),
@@ -515,11 +517,11 @@ class _ProfilePageState extends State<ProfilePage> {
                       if (postSnapshot.connectionState ==
                               ConnectionState.waiting &&
                           !postSnapshot.hasData) {
-                        return const Padding(
-                          padding: EdgeInsets.all(48),
+                        return Padding(
+                          padding: const EdgeInsets.all(48),
                           child: Center(
                             child: CircularProgressIndicator(
-                              color: Color(0xFF5548F5),
+                              color: colorScheme.primary,
                               strokeWidth: 2,
                             ),
                           ),
@@ -538,23 +540,22 @@ class _ProfilePageState extends State<ProfilePage> {
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   border: Border.all(
-                                    color: const Color(0xFF262626),
+                                    color: colorScheme.onSurface,
                                     width: 2,
                                   ),
                                 ),
-                                child: const Icon(
+                                child: Icon(
                                   Icons.camera_alt_outlined,
                                   size: 28,
-                                  color: Color(0xFF262626),
+                                  color: colorScheme.onSurface,
                                 ),
                               ),
                               const SizedBox(height: 16),
                               Text(
                                 isOwnProfile ? "Share Photos" : "No posts yet",
-                                style: const TextStyle(
-                                  fontSize: 22,
+                                style: theme.textTheme.titleLarge?.copyWith(
                                   fontWeight: FontWeight.w700,
-                                  color: Color(0xFF262626),
+                                  color: colorScheme.onSurface,
                                 ),
                               ),
                               const SizedBox(height: 8),
@@ -563,9 +564,8 @@ class _ProfilePageState extends State<ProfilePage> {
                                     ? "When you share photos, they will appear on your profile."
                                     : "This user hasn't shared any posts yet.",
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Color(0xFF737373),
-                                  fontSize: 14,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
                                 ),
                               ),
                             ],
@@ -709,11 +709,13 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Widget _buildAvatar({
+    required BuildContext context,
     required String fullName,
     required String profileImageUrl,
     required String profileImageBase64,
     required bool isOwnProfile,
   }) {
+    final colorScheme = Theme.of(context).colorScheme;
     final avatarImage = profileImageProvider(
       profileImageUrl: profileImageUrl,
       profileImageBase64: profileImageBase64,
@@ -726,10 +728,10 @@ class _ProfilePageState extends State<ProfilePage> {
           padding: const EdgeInsets.all(4),
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: Colors.white,
+            color: colorScheme.surface,
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withOpacity(0.12),
+                color: colorScheme.shadow.withValues(alpha: 0.12),
                 blurRadius: 12,
                 offset: const Offset(0, 4),
               ),
@@ -758,9 +760,9 @@ class _ProfilePageState extends State<ProfilePage> {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                color: const Color(0xFF5548F5),
+                color: colorScheme.primary,
                 shape: BoxShape.circle,
-                border: Border.all(color: Colors.white, width: 2),
+                border: Border.all(color: colorScheme.surface, width: 2),
               ),
               child: isUploading
                   ? const Padding(
@@ -778,10 +780,13 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Widget _buildOtherUserActions({
+    required BuildContext context,
     required String currentUserId,
     required String targetUserId,
     required String targetUserName,
   }) {
+    final colorScheme = Theme.of(context).colorScheme;
+
     return StreamBuilder<bool>(
       stream: FollowService.isFollowingStream(currentUserId, targetUserId),
       builder: (context, followSnap) {
@@ -820,9 +825,11 @@ class _ProfilePageState extends State<ProfilePage> {
                       }
                     },
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF262626),
-                backgroundColor: isFollowing ? const Color(0xFFEFEFEF) : null,
-                side: const BorderSide(color: Color(0xFFDBDBDB)),
+                foregroundColor: colorScheme.onSurface,
+                backgroundColor: isFollowing
+                    ? colorScheme.surfaceContainerHighest
+                    : null,
+                side: BorderSide(color: colorScheme.outlineVariant),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
                   vertical: 8,
@@ -853,8 +860,8 @@ class _ProfilePageState extends State<ProfilePage> {
                 );
               },
               style: OutlinedButton.styleFrom(
-                foregroundColor: const Color(0xFF262626),
-                side: const BorderSide(color: Color(0xFFDBDBDB)),
+                foregroundColor: colorScheme.onSurface,
+                side: BorderSide(color: colorScheme.outlineVariant),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 16,
                   vertical: 8,
@@ -875,10 +882,16 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
-  Widget _inlineStat(String count, String label, {VoidCallback? onTap}) {
+  Widget _inlineStat(
+    BuildContext context,
+    String count,
+    String label, {
+    VoidCallback? onTap,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
     final child = RichText(
       text: TextSpan(
-        style: const TextStyle(fontSize: 16, color: Color(0xFF262626)),
+        style: TextStyle(fontSize: 16, color: colorScheme.onSurface),
         children: [
           TextSpan(
             text: count,
@@ -886,9 +899,9 @@ class _ProfilePageState extends State<ProfilePage> {
           ),
           TextSpan(
             text: " $label",
-            style: const TextStyle(
+            style: TextStyle(
               fontWeight: FontWeight.w400,
-              color: Color(0xFF737373),
+              color: colorScheme.onSurfaceVariant,
             ),
           ),
         ],

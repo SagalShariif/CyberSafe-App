@@ -41,22 +41,20 @@ class _SidebarItemState extends State<SidebarItem> {
           color: isActive
               ? const Color(0xFF5548F5)
               : isHovering
-                  ? const Color(0xFF1E293B)
-                  : Colors.transparent,
+              ? const Color(0xFF1E293B)
+              : Colors.transparent,
           borderRadius: BorderRadius.circular(14),
         ),
         child: ListTile(
-          onTap: widget.onTap ??
+          onTap:
+              widget.onTap ??
               () {
                 if (widget.inDrawer) {
                   Navigator.pop(context);
                 }
                 Navigator.pushReplacementNamed(context, widget.route);
               },
-          leading: Icon(
-            widget.icon,
-            color: Colors.white,
-          ),
+          leading: Icon(widget.icon, color: Colors.white),
           title: Text(
             widget.title,
             style: const TextStyle(
@@ -66,7 +64,10 @@ class _SidebarItemState extends State<SidebarItem> {
           ),
           trailing: widget.badgeCount != null && widget.badgeCount! > 0
               ? Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.redAccent,
                     borderRadius: BorderRadius.circular(12),

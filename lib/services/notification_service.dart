@@ -7,8 +7,12 @@ import 'auth_service.dart';
 class NotificationService {
   static const Set<String> socialTypes = {'like', 'comment', 'follow'};
 
-  static CollectionReference<Map<String, dynamic>> _notificationsRef(String userId) =>
-      FirebaseFirestore.instance.collection("users").doc(userId).collection("notifications");
+  static CollectionReference<Map<String, dynamic>> _notificationsRef(
+    String userId,
+  ) => FirebaseFirestore.instance
+      .collection("users")
+      .doc(userId)
+      .collection("notifications");
 
   static String likeNotificationId(String postId, String actorId) =>
       'like_${postId}_$actorId';
@@ -77,11 +81,13 @@ class NotificationService {
     }
   }
 
-  static List<QueryDocumentSnapshot<Map<String, dynamic>>> filterAndDedupeNotifications(
+  static List<QueryDocumentSnapshot<Map<String, dynamic>>>
+  filterAndDedupeNotifications(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
     String recipientUserId,
   ) {
-    final grouped = <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
+    final grouped =
+        <String, List<QueryDocumentSnapshot<Map<String, dynamic>>>>{};
 
     for (final doc in docs) {
       final data = doc.data();
@@ -178,23 +184,25 @@ class NotificationService {
     }
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> notificationsStream(String userId) {
-    debugPrint('NotificationService.notificationsStream: currentUserId=$userId');
-    return _notificationsRef(userId)
-        .orderBy("createdAt", descending: true)
-        .limit(100)
-        .snapshots();
+  static Stream<QuerySnapshot<Map<String, dynamic>>> notificationsStream(
+    String userId,
+  ) {
+    debugPrint(
+      'NotificationService.notificationsStream: currentUserId=$userId',
+    );
+    return _notificationsRef(
+      userId,
+    ).orderBy("createdAt", descending: true).limit(100).snapshots();
   }
 
   static Stream<int> unreadCountStream(String userId) {
-    return _notificationsRef(userId)
-        .where("isRead", isEqualTo: false)
-        .limit(100)
-        .snapshots()
-        .map((snap) {
-      return filterAndDedupeNotifications(snap.docs, userId)
-          .where((doc) => doc.data()['isRead'] != true)
-          .length;
+    return _notificationsRef(
+      userId,
+    ).where("isRead", isEqualTo: false).limit(100).snapshots().map((snap) {
+      return filterAndDedupeNotifications(
+        snap.docs,
+        userId,
+      ).where((doc) => doc.data()['isRead'] != true).length;
     });
   }
 
@@ -215,17 +223,23 @@ class NotificationService {
         'NotificationService.deleteNotification: success docId=$notificationId path=$path',
       );
     } catch (e, st) {
-      debugPrint('NotificationService.deleteNotification ERROR path=$path error=$e');
+      debugPrint(
+        'NotificationService.deleteNotification ERROR path=$path error=$e',
+      );
       debugPrint('$st');
     }
   }
 
   static Future<void> markAsRead(String userId, String notificationId) async {
-    await _notificationsRef(userId).doc(notificationId).update({"isRead": true});
+    await _notificationsRef(
+      userId,
+    ).doc(notificationId).update({"isRead": true});
   }
 
   static Future<void> markAllAsRead(String userId) async {
-    final snap = await _notificationsRef(userId).where("isRead", isEqualTo: false).limit(100).get();
+    final snap = await _notificationsRef(
+      userId,
+    ).where("isRead", isEqualTo: false).limit(100).get();
     if (snap.docs.isEmpty) return;
 
     final batch = FirebaseFirestore.instance.batch();
@@ -237,7 +251,10 @@ class NotificationService {
   }
 
   static Future<String> getSenderName(String userId) async {
-    final doc = await FirebaseFirestore.instance.collection("users").doc(userId).get();
+    final doc = await FirebaseFirestore.instance
+        .collection("users")
+        .doc(userId)
+        .get();
     return doc.data()?["fullName"] ?? doc.data()?["username"] ?? "Unknown User";
   }
 
@@ -245,7 +262,9 @@ class NotificationService {
 
   /// One-time cleanup for invalid/duplicate social notifications in
   /// `users/{userId}/notifications` only. Does not touch chats/messages.
-  static Future<NotificationCleanupResult> cleanupSocialNotifications(String userId) async {
+  static Future<NotificationCleanupResult> cleanupSocialNotifications(
+    String userId,
+  ) async {
     if (userId.isEmpty) {
       return const NotificationCleanupResult(
         invalidRemoved: 0,
@@ -254,7 +273,9 @@ class NotificationService {
       );
     }
 
-    debugPrint('NotificationService.cleanupSocialNotifications: starting userId=$userId');
+    debugPrint(
+      'NotificationService.cleanupSocialNotifications: starting userId=$userId',
+    );
 
     final snap = await _notificationsRef(userId).get();
     final totalScanned = snap.docs.length;
@@ -264,7 +285,12 @@ class NotificationService {
     var duplicatesRemoved = 0;
 
     final likeGroups =
-        <String, List<({DocumentReference<Map<String, dynamic>> ref, DateTime? createdAt})>>{};
+        <
+          String,
+          List<
+            ({DocumentReference<Map<String, dynamic>> ref, DateTime? createdAt})
+          >
+        >{};
 
     for (final doc in snap.docs) {
       final data = doc.data();
@@ -291,9 +317,13 @@ class NotificationService {
         if (postId.isNotEmpty && actorId.isNotEmpty) {
           final key = '$actorId|$recipientId|$postId';
           final createdAtRaw = data['createdAt'];
-          final createdAt =
-              createdAtRaw is Timestamp ? createdAtRaw.toDate() : null;
-          likeGroups.putIfAbsent(key, () => []).add((ref: doc.reference, createdAt: createdAt));
+          final createdAt = createdAtRaw is Timestamp
+              ? createdAtRaw.toDate()
+              : null;
+          likeGroups.putIfAbsent(key, () => []).add((
+            ref: doc.reference,
+            createdAt: createdAt,
+          ));
         }
       }
     }

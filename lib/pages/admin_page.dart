@@ -51,7 +51,9 @@ class _AdminPageState extends State<AdminPage> {
       stream: AdminService.isAdminStream(user.uid),
       builder: (context, adminSnap) {
         if (!adminSnap.hasData) {
-          return const Scaffold(body: Center(child: CircularProgressIndicator()));
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
         }
 
         if (adminSnap.data != true) {
@@ -93,8 +95,16 @@ class _AdminPageState extends State<AdminPage> {
                     runSpacing: 16,
                     children: [
                       _statCard("Users", _stats!["users"] ?? 0, Icons.people),
-                      _statCard("Posts", _stats!["posts"] ?? 0, Icons.article_outlined),
-                      _statCard("Comments", _stats!["comments"] ?? 0, Icons.chat_bubble_outline),
+                      _statCard(
+                        "Posts",
+                        _stats!["posts"] ?? 0,
+                        Icons.article_outlined,
+                      ),
+                      _statCard(
+                        "Comments",
+                        _stats!["comments"] ?? 0,
+                        Icons.chat_bubble_outline,
+                      ),
                       _statCard(
                         "Bullying Comments",
                         _stats!["bullyingComments"] ?? 0,
@@ -180,7 +190,9 @@ class _AdminPageState extends State<AdminPage> {
                                     if (!revealed)
                                       OutlinedButton(
                                         onPressed: () =>
-                                            AdminService.revealFlaggedComment(doc.id),
+                                            AdminService.revealFlaggedComment(
+                                              doc.id,
+                                            ),
                                         child: const Text("Reveal"),
                                       ),
                                     OutlinedButton(
@@ -196,7 +208,8 @@ class _AdminPageState extends State<AdminPage> {
                                       child: const Text("Delete"),
                                     ),
                                     OutlinedButton(
-                                      onPressed: () => AdminService.dismissReport(doc.id),
+                                      onPressed: () =>
+                                          AdminService.dismissReport(doc.id),
                                       child: const Text("Dismiss"),
                                     ),
                                     if (postId != null)
@@ -207,41 +220,56 @@ class _AdminPageState extends State<AdminPage> {
                                             isScrollControlled: true,
                                             backgroundColor: Colors.white,
                                             shape: const RoundedRectangleBorder(
-                                              borderRadius: BorderRadius.vertical(
-                                                top: Radius.circular(24),
-                                              ),
-                                            ),
-                                            builder: (ctx) => FutureBuilder<DocumentSnapshot>(
-                                              future: FirebaseFirestore.instance
-                                                  .collection("posts")
-                                                  .doc(postId)
-                                                  .get(),
-                                              builder: (ctx, postSnap) {
-                                                if (!postSnap.hasData) {
-                                                  return const SizedBox(
-                                                    height: 200,
-                                                    child: Center(
-                                                      child: CircularProgressIndicator(),
-                                                    ),
-                                                  );
-                                                }
-                                                final postData =
-                                                    postSnap.data!.data() as Map<String, dynamic>?;
-                                                if (postData == null) {
-                                                  return const SizedBox(
-                                                    height: 200,
-                                                    child: Center(child: Text("Post not found")),
-                                                  );
-                                                }
-                                                return Padding(
-                                                  padding: const EdgeInsets.all(16),
-                                                  child: PostCard(
-                                                    postId: postId,
-                                                    post: postData,
+                                              borderRadius:
+                                                  BorderRadius.vertical(
+                                                    top: Radius.circular(24),
                                                   ),
-                                                );
-                                              },
                                             ),
+                                            builder: (ctx) =>
+                                                FutureBuilder<DocumentSnapshot>(
+                                                  future: FirebaseFirestore
+                                                      .instance
+                                                      .collection("posts")
+                                                      .doc(postId)
+                                                      .get(),
+                                                  builder: (ctx, postSnap) {
+                                                    if (!postSnap.hasData) {
+                                                      return const SizedBox(
+                                                        height: 200,
+                                                        child: Center(
+                                                          child:
+                                                              CircularProgressIndicator(),
+                                                        ),
+                                                      );
+                                                    }
+                                                    final postData =
+                                                        postSnap.data!.data()
+                                                            as Map<
+                                                              String,
+                                                              dynamic
+                                                            >?;
+                                                    if (postData == null) {
+                                                      return const SizedBox(
+                                                        height: 200,
+                                                        child: Center(
+                                                          child: Text(
+                                                            "Post not found",
+                                                          ),
+                                                        ),
+                                                      );
+                                                    }
+                                                    return Padding(
+                                                      padding:
+                                                          const EdgeInsets.all(
+                                                            16,
+                                                          ),
+                                                      child: PostCard(
+                                                        postId: postId,
+                                                        post: postData,
+                                                      ),
+                                                    );
+                                                  },
+                                                ),
                                           );
                                         },
                                         child: const Text("Open Post"),

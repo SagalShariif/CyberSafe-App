@@ -4,12 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'notification_service.dart';
 
 class FollowService {
-  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _followersStreams =
-      {};
-  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>> _followingStreams =
-      {};
+  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
+  _followersStreams = {};
+  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
+  _followingStreams = {};
 
-  static Stream<bool> isFollowingStream(String currentUserId, String targetUserId) {
+  static Stream<bool> isFollowingStream(
+    String currentUserId,
+    String targetUserId,
+  ) {
     return FirebaseFirestore.instance
         .collection("users")
         .doc(currentUserId)
@@ -27,10 +30,16 @@ class FollowService {
     if (currentUserId == targetUserId) return;
 
     final db = FirebaseFirestore.instance;
-    final followerRef =
-        db.collection("users").doc(targetUserId).collection("followers").doc(currentUserId);
-    final followingRef =
-        db.collection("users").doc(currentUserId).collection("following").doc(targetUserId);
+    final followerRef = db
+        .collection("users")
+        .doc(targetUserId)
+        .collection("followers")
+        .doc(currentUserId);
+    final followingRef = db
+        .collection("users")
+        .doc(currentUserId)
+        .collection("following")
+        .doc(targetUserId);
 
     final alreadyFollowing = await followingRef.get();
     if (alreadyFollowing.exists) return;
@@ -40,7 +49,9 @@ class FollowService {
       if (followerSnap.exists) return;
 
       transaction.set(followerRef, {"createdAt": FieldValue.serverTimestamp()});
-      transaction.set(followingRef, {"createdAt": FieldValue.serverTimestamp()});
+      transaction.set(followingRef, {
+        "createdAt": FieldValue.serverTimestamp(),
+      });
       transaction.update(db.collection("users").doc(targetUserId), {
         "followersCount": FieldValue.increment(1),
       });
@@ -55,7 +66,10 @@ class FollowService {
       senderName: senderName,
       type: "follow",
       message: "$senderName started following you",
-      notificationId: NotificationService.followNotificationId(currentUserId, targetUserId),
+      notificationId: NotificationService.followNotificationId(
+        currentUserId,
+        targetUserId,
+      ),
       creationLocation: 'FollowService.follow',
     );
   }
@@ -67,10 +81,16 @@ class FollowService {
     if (currentUserId == targetUserId) return;
 
     final db = FirebaseFirestore.instance;
-    final followerRef =
-        db.collection("users").doc(targetUserId).collection("followers").doc(currentUserId);
-    final followingRef =
-        db.collection("users").doc(currentUserId).collection("following").doc(targetUserId);
+    final followerRef = db
+        .collection("users")
+        .doc(targetUserId)
+        .collection("followers")
+        .doc(currentUserId);
+    final followingRef = db
+        .collection("users")
+        .doc(currentUserId)
+        .collection("following")
+        .doc(targetUserId);
 
     await db.runTransaction((transaction) async {
       final followingSnap = await transaction.get(followingRef);
@@ -79,10 +99,16 @@ class FollowService {
       transaction.delete(followerRef);
       transaction.delete(followingRef);
 
-      final targetSnap = await transaction.get(db.collection("users").doc(targetUserId));
-      final currentSnap = await transaction.get(db.collection("users").doc(currentUserId));
-      final targetCount = (targetSnap.data()?["followersCount"] as num?)?.toInt() ?? 0;
-      final currentCount = (currentSnap.data()?["followingCount"] as num?)?.toInt() ?? 0;
+      final targetSnap = await transaction.get(
+        db.collection("users").doc(targetUserId),
+      );
+      final currentSnap = await transaction.get(
+        db.collection("users").doc(currentUserId),
+      );
+      final targetCount =
+          (targetSnap.data()?["followersCount"] as num?)?.toInt() ?? 0;
+      final currentCount =
+          (currentSnap.data()?["followingCount"] as num?)?.toInt() ?? 0;
 
       transaction.update(db.collection("users").doc(targetUserId), {
         "followersCount": targetCount > 0 ? targetCount - 1 : 0,
@@ -93,7 +119,9 @@ class FollowService {
     });
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> followersStream(String userId) {
+  static Stream<QuerySnapshot<Map<String, dynamic>>> followersStream(
+    String userId,
+  ) {
     return _followersStreams.putIfAbsent(userId, () {
       debugPrint('FollowService.followersStream: userId=$userId');
       return FirebaseFirestore.instance
@@ -105,7 +133,9 @@ class FollowService {
     });
   }
 
-  static Stream<QuerySnapshot<Map<String, dynamic>>> followingStream(String userId) {
+  static Stream<QuerySnapshot<Map<String, dynamic>>> followingStream(
+    String userId,
+  ) {
     return _followingStreams.putIfAbsent(userId, () {
       debugPrint('FollowService.followingStream: userId=$userId');
       return FirebaseFirestore.instance

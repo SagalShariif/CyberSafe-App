@@ -13,6 +13,8 @@ import '../utils/media_helpers.dart';
 import '../widgets/conversation_tile.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/responsive_app_shell.dart';
+import '../widgets/voice_message_bubble.dart';
+import '../widgets/voice_recording_bar.dart';
 import 'profile_page.dart';
 
 const _primaryPurple = Color(0xFF5548F5);
@@ -58,6 +60,24 @@ class _PendingMessage {
       failed: failed ?? this.failed,
     );
   }
+}
+
+/// Local-only demo voice message — not persisted to Firestore.
+///
+/// TODO: Extend Firestore message schema with voice fields (audioUrl, durationMs).
+/// TODO: Upload recorded file to Supabase and store URL on send.
+class _DemoVoiceMessage {
+  final String id;
+  final int durationSeconds;
+  final DateTime createdAt;
+  final String senderId;
+
+  const _DemoVoiceMessage({
+    required this.id,
+    required this.durationSeconds,
+    required this.createdAt,
+    required this.senderId,
+  });
 }
 
 class _SelectedConversation {
@@ -638,6 +658,9 @@ class _ChatPanelState extends State<ChatPanel> {
   String? _initError;
   String? _cachedSenderName;
   final List<_PendingMessage> _pendingMessages = [];
+  final List<_DemoVoiceMessage> _demoVoiceMessages = [];
+  bool _isVoiceRecording = false;
+  Duration _recordingDuration = Duration.zero;
 
   @override
   void initState() {
@@ -795,6 +818,40 @@ class _ChatPanelState extends State<ChatPanel> {
     }
   }
 
+  void _startVoiceRecording() {
+    setState(() {
+      _isVoiceRecording = true;
+      _recordingDuration = Duration.zero;
+    });
+  }
+
+  void _cancelVoiceRecording() {
+    setState(() {
+      _isVoiceRecording = false;
+      _recordingDuration = Duration.zero;
+    });
+  }
+
+  void _sendDemoVoiceMessage() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    final durationSeconds = _recordingDuration.inSeconds.clamp(1, 9999);
+    setState(() {
+      _demoVoiceMessages.add(
+        _DemoVoiceMessage(
+          id: 'voice_${DateTime.now().microsecondsSinceEpoch}',
+          durationSeconds: durationSeconds,
+          createdAt: DateTime.now(),
+          senderId: user.uid,
+        ),
+      );
+      _isVoiceRecording = false;
+      _recordingDuration = Duration.zero;
+    });
+    _scrollToBottom();
+  }
+
   List<_ChatListItem> _mergeMessages(
     List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
   ) {
@@ -802,6 +859,10 @@ class _ChatPanelState extends State<ChatPanel> {
 
     for (final pending in _pendingMessages) {
       items.add(_ChatListItem.pending(pending));
+    }
+
+    for (final voice in _demoVoiceMessages) {
+      items.add(_ChatListItem.demoVoice(voice));
     }
 
     for (final doc in docs) {
@@ -899,7 +960,8 @@ class _ChatPanelState extends State<ChatPanel> {
 
               if (snapshot.connectionState == ConnectionState.waiting &&
                   !snapshot.hasData &&
-                  _pendingMessages.isEmpty) {
+                  _pendingMessages.isEmpty &&
+                  _demoVoiceMessages.isEmpty) {
                 return const Center(
                   child: CircularProgressIndicator(color: _primaryPurple),
                 );
@@ -944,6 +1006,14 @@ class _ChatPanelState extends State<ChatPanel> {
                           deliveryState = MessageDeliveryState.failed;
                         }
 
+                        if (item.isVoice) {
+                          return VoiceMessageBubble(
+                            isMine: isMine,
+                            durationSeconds: item.voiceDurationSeconds ?? 0,
+                            timeLabel: formatMessageTime(item.createdAt),
+                          );
+                        }
+
                         return MessageBubble(
                           text: item.text,
                           isMine: isMine,
@@ -965,7 +1035,14 @@ class _ChatPanelState extends State<ChatPanel> {
         _ChatInputBar(
           controller: _controller,
           isSending: _isSending,
+          isVoiceRecording: _isVoiceRecording,
           onSend: _sendMessage,
+          onStartVoiceRecording: _startVoiceRecording,
+          onCancelVoiceRecording: _cancelVoiceRecording,
+          onSendVoiceMessage: _sendDemoVoiceMessage,
+          onRecordingDurationChanged: (duration) {
+            _recordingDuration = duration;
+          },
         ),
       ],
     );
@@ -1082,16 +1159,53 @@ class _ChatHeader extends StatelessWidget {
   }
 }
 
-class _ChatInputBar extends StatelessWidget {
+class _ChatInputBar extends StatefulWidget {
   final TextEditingController controller;
   final bool isSending;
+  final bool isVoiceRecording;
   final VoidCallback onSend;
+  final VoidCallback onStartVoiceRecording;
+  final VoidCallback onCancelVoiceRecording;
+  final VoidCallback onSendVoiceMessage;
+  final ValueChanged<Duration> onRecordingDurationChanged;
 
   const _ChatInputBar({
     required this.controller,
     required this.isSending,
+    required this.isVoiceRecording,
     required this.onSend,
+    required this.onStartVoiceRecording,
+    required this.onCancelVoiceRecording,
+    required this.onSendVoiceMessage,
+    required this.onRecordingDurationChanged,
   });
+
+  @override
+  State<_ChatInputBar> createState() => _ChatInputBarState();
+}
+
+class _ChatInputBarState extends State<_ChatInputBar> {
+  bool _hasText = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hasText = widget.controller.text.trim().isNotEmpty;
+    widget.controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    final hasText = widget.controller.text.trim().isNotEmpty;
+    if (hasText != _hasText) {
+      setState(() => _hasText = hasText);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1105,7 +1219,7 @@ class _ChatInputBar extends StatelessWidget {
         child: Row(
           children: [
             IconButton(
-              onPressed: () {},
+              onPressed: widget.isVoiceRecording ? null : () {},
               icon: Icon(
                 Icons.image_outlined,
                 color: colorScheme.onSurfaceVariant,
@@ -1113,81 +1227,97 @@ class _ChatInputBar extends StatelessWidget {
               tooltip: 'Attach image',
             ),
             IconButton(
-              onPressed: () {
-                controller.text = '${controller.text} 🙂';
-                controller.selection = TextSelection.fromPosition(
-                  TextPosition(offset: controller.text.length),
-                );
-              },
+              onPressed: widget.isVoiceRecording
+                  ? null
+                  : () {
+                      widget.controller.text = '${widget.controller.text} 🙂';
+                      widget.controller.selection = TextSelection.fromPosition(
+                        TextPosition(offset: widget.controller.text.length),
+                      );
+                    },
               icon: Icon(
                 Icons.emoji_emotions_outlined,
                 color: colorScheme.onSurfaceVariant,
               ),
               tooltip: 'Add emoji',
             ),
-            Expanded(
-              child: TextField(
-                controller: controller,
-                minLines: 1,
-                maxLines: 4,
-                textCapitalization: TextCapitalization.sentences,
-                style: TextStyle(color: colorScheme.onSurface),
-                decoration: InputDecoration(
-                  hintText: 'Type a message...',
-                  filled: true,
-                  fillColor: colorScheme.surfaceContainerHighest,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: BorderSide(color: colorScheme.outlineVariant),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: BorderSide(color: colorScheme.outlineVariant),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24),
-                    borderSide: const BorderSide(
-                      color: _primaryPurple,
-                      width: 1.5,
+            if (widget.isVoiceRecording)
+              VoiceRecordingBar(
+                key: ValueKey('voice_rec_${widget.isVoiceRecording}'),
+                onCancel: widget.onCancelVoiceRecording,
+                onSend: widget.onSendVoiceMessage,
+                onDurationChanged: widget.onRecordingDurationChanged,
+              )
+            else
+              Expanded(
+                child: TextField(
+                  controller: widget.controller,
+                  minLines: 1,
+                  maxLines: 4,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: TextStyle(color: colorScheme.onSurface),
+                  decoration: InputDecoration(
+                    hintText: 'Type a message...',
+                    filled: true,
+                    fillColor: colorScheme.surfaceContainerHighest,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: colorScheme.outlineVariant),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: colorScheme.outlineVariant),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: const BorderSide(
+                        color: _primaryPurple,
+                        width: 1.5,
+                      ),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 10,
                     ),
                   ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
-                  ),
+                  onSubmitted: (_) => widget.onSend(),
                 ),
-                onSubmitted: (_) => onSend(),
               ),
-            ),
-            const SizedBox(width: 4),
-            Material(
-              color: _primaryPurple,
-              borderRadius: BorderRadius.circular(24),
-              child: InkWell(
-                onTap: isSending ? null : onSend,
+            if (!widget.isVoiceRecording) ...[
+              const SizedBox(width: 4),
+              Material(
+                color: _primaryPurple,
                 borderRadius: BorderRadius.circular(24),
-                child: SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: Center(
-                    child: isSending
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
+                child: InkWell(
+                  onTap: widget.isSending
+                      ? null
+                      : (_hasText
+                            ? widget.onSend
+                            : widget.onStartVoiceRecording),
+                  borderRadius: BorderRadius.circular(24),
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: widget.isSending
+                          ? const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Icon(
+                              _hasText ? Icons.send_rounded : Icons.mic_rounded,
                               color: Colors.white,
+                              size: _hasText ? 20 : 22,
                             ),
-                          )
-                        : const Icon(
-                            Icons.send_rounded,
-                            color: Colors.white,
-                            size: 20,
-                          ),
+                    ),
                   ),
                 ),
               ),
-            ),
+            ],
           ],
         ),
       ),
@@ -1202,6 +1332,8 @@ class _ChatListItem {
   final bool isBullying;
   final bool failed;
   final bool isPending;
+  final bool isVoice;
+  final int? voiceDurationSeconds;
   final _PendingMessage? pendingRef;
 
   _ChatListItem._({
@@ -1211,6 +1343,8 @@ class _ChatListItem {
     this.isBullying = false,
     this.failed = false,
     this.isPending = false,
+    this.isVoice = false,
+    this.voiceDurationSeconds,
     this.pendingRef,
   });
 
@@ -1222,6 +1356,16 @@ class _ChatListItem {
       failed: pending.failed,
       isPending: true,
       pendingRef: pending,
+    );
+  }
+
+  factory _ChatListItem.demoVoice(_DemoVoiceMessage voice) {
+    return _ChatListItem._(
+      text: '',
+      senderId: voice.senderId,
+      createdAt: voice.createdAt,
+      isVoice: true,
+      voiceDurationSeconds: voice.durationSeconds,
     );
   }
 

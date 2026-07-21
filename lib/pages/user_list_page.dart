@@ -72,120 +72,76 @@ class UserListBody extends StatelessWidget {
     final currentUserId = FirebaseAuth.instance.currentUser?.uid;
 
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-        stream: stream,
-        builder: (context, snapshot) {
-          if (snapshot.hasError) {
-            debugLogStreamError(
-              errorLabel ?? 'User list',
-              snapshot.error!,
-              snapshot.stackTrace,
-            );
-            return Center(
-              child: Text(
-                formatFirestoreErrorForUi(snapshot.error!),
-                style: const TextStyle(color: Color(0xFF64748B), fontSize: 16),
-                textAlign: TextAlign.center,
-              ),
-            );
-          }
+      stream: stream,
+      builder: (context, snapshot) {
+        if (snapshot.hasError) {
+          debugLogStreamError(
+            errorLabel ?? 'User list',
+            snapshot.error!,
+            snapshot.stackTrace,
+          );
+          return Center(
+            child: Text(
+              formatFirestoreErrorForUi(snapshot.error!),
+              style: const TextStyle(color: Color(0xFF64748B), fontSize: 16),
+              textAlign: TextAlign.center,
+            ),
+          );
+        }
 
-          if (snapshot.connectionState == ConnectionState.waiting &&
-              !snapshot.hasData) {
-            return const Center(child: CircularProgressIndicator(color: Color(0xFF5548F5)));
-          }
+        if (snapshot.connectionState == ConnectionState.waiting &&
+            !snapshot.hasData) {
+          return const Center(
+            child: CircularProgressIndicator(color: Color(0xFF5548F5)),
+          );
+        }
 
-          if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
-            return Center(
-              child: Text(
-                emptyMessage,
-                style: const TextStyle(color: Color(0xFF64748B), fontSize: 16),
-              ),
-            );
-          }
+        if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
+          return Center(
+            child: Text(
+              emptyMessage,
+              style: const TextStyle(color: Color(0xFF64748B), fontSize: 16),
+            ),
+          );
+        }
 
-          final docs = snapshot.data!.docs;
+        final docs = snapshot.data!.docs;
 
-          return ListView.separated(
-            padding: const EdgeInsets.all(16),
-            itemCount: docs.length,
-            separatorBuilder: (_, __) => const SizedBox(height: 8),
-            itemBuilder: (context, index) {
-              final doc = docs[index];
-              final data = doc.data();
-              final userId = _extractUserId(doc.id, data);
+        return ListView.separated(
+          padding: const EdgeInsets.all(16),
+          itemCount: docs.length,
+          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          itemBuilder: (context, index) {
+            final doc = docs[index];
+            final data = doc.data();
+            final userId = _extractUserId(doc.id, data);
 
-              return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-                stream: UserService.userStream(userId),
-                builder: (context, userSnap) {
-                  final userData = userSnap.data?.data();
-                  final name = userData?["fullName"] ??
-                      userData?["username"] ??
-                      "Unknown User";
-                  final username = userData?["username"]?.toString() ?? "";
-                  final profileImageUrl =
-                      userData?["profileImageUrl"]?.toString() ?? "";
-                  final profileImageBase64 =
-                      userData?["profileImageBase64"]?.toString() ?? "";
-                  final avatarImage = profileImageProvider(
-                    profileImageUrl: profileImageUrl,
-                    profileImageBase64: profileImageBase64,
-                  );
+            return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+              stream: UserService.userStream(userId),
+              builder: (context, userSnap) {
+                final userData = userSnap.data?.data();
+                final name =
+                    userData?["fullName"] ??
+                    userData?["username"] ??
+                    "Unknown User";
+                final username = userData?["username"]?.toString() ?? "";
+                final profileImageUrl =
+                    userData?["profileImageUrl"]?.toString() ?? "";
+                final profileImageBase64 =
+                    userData?["profileImageBase64"]?.toString() ?? "";
+                final avatarImage = profileImageProvider(
+                  profileImageUrl: profileImageUrl,
+                  profileImageBase64: profileImageBase64,
+                );
 
-                  return Material(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(12),
-                    child: ListTile(
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      leading: GestureDetector(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => ProfilePage(userId: userId),
-                            ),
-                          );
-                        },
-                        child: CircleAvatar(
-                          backgroundColor: const Color(0xFF5548F5),
-                          backgroundImage: avatarImage,
-                          child: avatarImage == null
-                              ? Text(
-                                  name.isNotEmpty ? name[0].toUpperCase() : "?",
-                                  style: const TextStyle(color: Colors.white),
-                                )
-                              : null,
-                        ),
-                      ),
-                      title: GestureDetector(
-                        onTap: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => ProfilePage(userId: userId),
-                            ),
-                          );
-                        },
-                        child: Text(
-                          name,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      subtitle: username.isNotEmpty
-                          ? Text(
-                              '@$username',
-                              style: const TextStyle(
-                                color: Color(0xFF64748B),
-                                fontSize: 13,
-                              ),
-                            )
-                          : null,
-                      trailing: currentUserId != null && currentUserId != userId
-                          ? _FollowButton(
-                              currentUserId: currentUserId,
-                              targetUserId: userId,
-                              targetUserName: name,
-                            )
-                          : null,
+                return Material(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    leading: GestureDetector(
                       onTap: () {
                         Navigator.of(context).push(
                           MaterialPageRoute(
@@ -193,13 +149,60 @@ class UserListBody extends StatelessWidget {
                           ),
                         );
                       },
+                      child: CircleAvatar(
+                        backgroundColor: const Color(0xFF5548F5),
+                        backgroundImage: avatarImage,
+                        child: avatarImage == null
+                            ? Text(
+                                name.isNotEmpty ? name[0].toUpperCase() : "?",
+                                style: const TextStyle(color: Colors.white),
+                              )
+                            : null,
+                      ),
                     ),
-                  );
-                },
-              );
-            },
-          );
-        },
+                    title: GestureDetector(
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ProfilePage(userId: userId),
+                          ),
+                        );
+                      },
+                      child: Text(
+                        name,
+                        style: const TextStyle(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    subtitle: username.isNotEmpty
+                        ? Text(
+                            '@$username',
+                            style: const TextStyle(
+                              color: Color(0xFF64748B),
+                              fontSize: 13,
+                            ),
+                          )
+                        : null,
+                    trailing: currentUserId != null && currentUserId != userId
+                        ? _FollowButton(
+                            currentUserId: currentUserId,
+                            targetUserId: userId,
+                            targetUserName: name,
+                          )
+                        : null,
+                    onTap: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => ProfilePage(userId: userId),
+                        ),
+                      );
+                    },
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 }
@@ -260,7 +263,9 @@ class _FollowButtonState extends State<_FollowButton> {
             side: const BorderSide(color: Color(0xFFDBDBDB)),
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
             minimumSize: const Size(0, 32),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(8),
+            ),
           ),
           child: _isLoading
               ? const SizedBox(
@@ -270,7 +275,10 @@ class _FollowButtonState extends State<_FollowButton> {
                 )
               : Text(
                   isFollowing ? "Following" : "Follow",
-                  style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                  ),
                 ),
         );
       },

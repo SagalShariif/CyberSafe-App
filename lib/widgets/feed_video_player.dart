@@ -10,11 +10,7 @@ class FeedVideoPlayer extends StatefulWidget {
   final String videoUrl;
   final String? mediaType;
 
-  const FeedVideoPlayer({
-    super.key,
-    required this.videoUrl,
-    this.mediaType,
-  });
+  const FeedVideoPlayer({super.key, required this.videoUrl, this.mediaType});
 
   @override
   State<FeedVideoPlayer> createState() => _FeedVideoPlayerState();
@@ -30,9 +26,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer> {
     super.initState();
     debugPrint('Video URL: ${widget.videoUrl}');
     debugPrint('Media type: ${widget.mediaType ?? 'video'}');
-    debugPrint(
-      'Full video URL for manual verification: ${widget.videoUrl}',
-    );
+    debugPrint('Full video URL for manual verification: ${widget.videoUrl}');
     _initializePlayer();
   }
 
@@ -105,9 +99,7 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer> {
 
     final controller = _controller;
     if (controller != null && controller.value.hasError) {
-      debugPrint(
-        'Video player error: ${controller.value.errorDescription}',
-      );
+      debugPrint('Video player error: ${controller.value.errorDescription}');
       setState(() {
         _error = 'Unable to load video';
         _isInitializing = false;
@@ -195,7 +187,9 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer> {
       return _loadingPlaceholder();
     }
 
-    if (_error != null || _controller == null || !_controller!.value.isInitialized) {
+    if (_error != null ||
+        _controller == null ||
+        !_controller!.value.isInitialized) {
       return _errorPlaceholder();
     }
 
@@ -255,15 +249,20 @@ class _FeedVideoPlayerState extends State<FeedVideoPlayer> {
                 child: SliderTheme(
                   data: SliderTheme.of(context).copyWith(
                     trackHeight: 2,
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                    thumbShape: const RoundSliderThumbShape(
+                      enabledThumbRadius: 6,
+                    ),
+                    overlayShape: const RoundSliderOverlayShape(
+                      overlayRadius: 12,
+                    ),
                   ),
                   child: Slider(
                     value: progress.clamp(0.0, 1.0),
                     activeColor: Colors.white,
                     inactiveColor: Colors.white24,
                     onChanged: (value) {
-                      final targetMs = (value * duration.inMilliseconds).round();
+                      final targetMs = (value * duration.inMilliseconds)
+                          .round();
                       controller.seekTo(Duration(milliseconds: targetMs));
                     },
                   ),

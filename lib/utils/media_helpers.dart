@@ -92,3 +92,28 @@ String? postMediaType(Map<String, dynamic> post) {
 bool isVideoPost(Map<String, dynamic> post) {
   return postMediaType(post) == 'video' && postVideoUrl(post) != null;
 }
+
+/// Legacy inline image bytes stored on the post document.
+String? postImageBase64(Map<String, dynamic> post) {
+  final base64 = post['fileBase64']?.toString().trim() ?? '';
+  return base64.isNotEmpty ? base64 : null;
+}
+
+/// Resolves image URL from post fields (`fileUrl`, `mediaUrl`, or `imageUrl`).
+String? postImageUrl(Map<String, dynamic> post) {
+  if (postMediaType(post) != 'image') return null;
+
+  for (final key in ['fileUrl', 'mediaUrl', 'imageUrl']) {
+    final value = post[key]?.toString().trim() ?? '';
+    if (value.isEmpty) continue;
+    if (isValidRemoteVideoUrl(value)) continue;
+    return value;
+  }
+
+  return null;
+}
+
+bool isImagePost(Map<String, dynamic> post) {
+  return postMediaType(post) == 'image' &&
+      (postImageUrl(post) != null || postImageBase64(post) != null);
+}

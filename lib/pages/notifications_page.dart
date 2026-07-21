@@ -8,6 +8,8 @@ import '../services/user_service.dart';
 import '../utils/firestore_debug.dart';
 import '../utils/media_helpers.dart';
 import '../utils/post_navigation.dart';
+import '../widgets/mobile_bottom_nav.dart';
+import '../widgets/notification_post_preview.dart';
 import '../widgets/responsive_app_shell.dart';
 import 'profile_page.dart';
 
@@ -22,12 +24,36 @@ String _formatTime(dynamic timestamp) {
   return "${date.day}/${date.month}/${date.year}";
 }
 
+void _showNotificationSnackBar(BuildContext context, String message) {
+  final bottomInset = MediaQuery.paddingOf(context).bottom;
+  final navOffset = MobileBottomNav.contentHeight + bottomInset + 12;
+
+  ScaffoldMessenger.of(context).showSnackBar(
+    SnackBar(
+      content: Text(message, maxLines: 1, overflow: TextOverflow.ellipsis),
+      behavior: SnackBarBehavior.floating,
+      duration: const Duration(seconds: 2),
+      margin: EdgeInsets.fromLTRB(16, 0, 16, navOffset),
+    ),
+  );
+}
+
+String _cleanupResultMessage(NotificationCleanupResult result) {
+  final totalRemoved = result.totalRemoved;
+  if (totalRemoved == 0) {
+    return 'Cleanup complete: no notifications removed.';
+  }
+  if (totalRemoved == 1) {
+    return 'Cleanup complete: 1 invalid notification removed.';
+  }
+  return 'Cleanup complete: $totalRemoved notifications removed.';
+}
+
 // REMOVE AFTER TESTING — debug-only trigger for notification cleanup.
 Future<void> _runDebugNotificationCleanup(
   BuildContext context,
   String userId,
 ) async {
-  final messenger = ScaffoldMessenger.of(context);
   final navigator = Navigator.of(context);
 
   showDialog<void>(
@@ -42,19 +68,21 @@ Future<void> _runDebugNotificationCleanup(
     final result = await NotificationService.cleanupSocialNotifications(userId);
     if (!context.mounted) return;
     navigator.pop();
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          'Cleanup done: ${result.invalidRemoved} invalid, '
-          '${result.duplicatesRemoved} duplicates removed '
-          '(${result.totalScanned} scanned)',
-        ),
-      ),
-    );
+    if (kDebugMode) {
+      debugPrint(
+        'Notification cleanup: ${result.invalidRemoved} invalid, '
+        '${result.duplicatesRemoved} duplicates removed '
+        '(${result.totalScanned} scanned)',
+      );
+    }
+    _showNotificationSnackBar(context, _cleanupResultMessage(result));
   } catch (e) {
     if (!context.mounted) return;
     navigator.pop();
-    messenger.showSnackBar(SnackBar(content: Text('Cleanup failed: $e')));
+    if (kDebugMode) {
+      debugPrint('Notification cleanup failed: $e');
+    }
+    _showNotificationSnackBar(context, 'Cleanup failed.');
   }
 }
 
@@ -248,39 +276,15 @@ class _NotificationTile extends StatelessWidget {
     }
   }
 
-  Widget? _buildPostThumbnail() {
-    final fileType = data["postFileType"]?.toString();
-    final fileUrl = data["postFileUrl"]?.toString() ?? "";
+  Widget? _buildPostPreview() {
+    final postId = data['postId']?.toString();
+    if (postId == null || postId.isEmpty) return null;
 
-    if (fileType == "image" && fileUrl.isNotEmpty) {
-      return ClipRRect(
-        borderRadius: BorderRadius.circular(8),
-        child: Image.network(
-          fileUrl,
-          width: 48,
-          height: 48,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _mediaPlaceholder(Icons.image_outlined),
-        ),
-      );
-    }
-
-    if (fileType == "video") {
-      return _mediaPlaceholder(Icons.play_circle_outline);
-    }
-
-    return null;
-  }
-
-  Widget _mediaPlaceholder(IconData icon) {
-    return Container(
-      width: 48,
-      height: 48,
-      decoration: BoxDecoration(
-        color: const Color(0xFFEEF2FF),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Icon(icon, color: const Color(0xFF5548F5), size: 22),
+    return NotificationPostPreview(
+      postId: postId,
+      legacyFileUrl: data['postFileUrl']?.toString(),
+      legacyFileType: data['postFileType']?.toString(),
+      legacyPostText: data['postText']?.toString(),
     );
   }
 
@@ -323,8 +327,8 @@ class _NotificationTile extends StatelessWidget {
     final actorId = NotificationService.actorIdFrom(data);
     final senderName = data["senderName"]?.toString() ?? "Someone";
     final message = data["message"]?.toString() ?? "";
-    final showThumbnail = type == "like" || type == "comment";
-    final thumbnail = showThumbnail ? _buildPostThumbnail() : null;
+    final showPreview = type == "like" || type == "comment";
+    final preview = showPreview ? _buildPostPreview() : null;
     final colorScheme = Theme.of(context).colorScheme;
 
     return Material(
@@ -402,15 +406,15 @@ class _NotificationTile extends StatelessWidget {
                     const SizedBox(height: 4),
                     Text(
                       _formatTime(data["createdAt"]),
-                      style: const TextStyle(
-                        color: Color(0xFF94A3B8),
+                      style: TextStyle(
+                        color: colorScheme.onSurfaceVariant,
                         fontSize: 12,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (thumbnail != null) ...[const SizedBox(width: 10), thumbnail],
+              if (preview != null) ...[const SizedBox(width: 10), preview],
               if (!isRead) ...[
                 const SizedBox(width: 8),
                 Container(
