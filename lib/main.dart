@@ -1,0 +1,78 @@
+import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import 'firebase_options.dart';
+import 'config/supabase_config.dart';
+
+import 'pages/login_page.dart';
+import 'pages/register_page.dart';
+import 'pages/feed_page.dart';
+import 'pages/create_post_page.dart';
+import 'pages/profile_page.dart';
+import 'pages/notifications_page.dart';
+import 'pages/messages_page.dart';
+import 'pages/admin_page.dart';
+import 'pages/activity_page.dart';
+import 'pages/settings_page.dart';
+import 'theme/app_theme.dart';
+import 'theme/theme_controller.dart';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+
+  final app = Firebase.app();
+  debugPrint(
+    'Firebase initialized: projectId=${app.options.projectId}, appId=${app.options.appId}',
+  );
+
+  if (SupabaseConfig.isConfigured) {
+    await Supabase.initialize(
+      url: SupabaseConfig.url,
+      publishableKey: SupabaseConfig.publishableKey,
+    );
+    debugPrint('Supabase initialized: url=${SupabaseConfig.url}');
+  } else {
+    debugPrint(
+      'Supabase not configured — set url/publishableKey in lib/config/supabase_config.dart',
+    );
+  }
+
+  await ThemeController.instance.load();
+
+  runApp(const CyberSafeApp());
+}
+
+class CyberSafeApp extends StatelessWidget {
+  const CyberSafeApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: ThemeController.instance,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'CyberSafe',
+          debugShowCheckedModeBanner: false,
+          theme: AppTheme.light,
+          darkTheme: AppTheme.dark,
+          themeMode: ThemeController.instance.themeMode,
+          initialRoute: '/login',
+          routes: {
+            '/login': (context) => const LoginPage(),
+            '/register': (context) => const RegisterPage(),
+            '/feed': (context) => const FeedPage(),
+            '/create-post': (context) => const CreatePostPage(),
+            '/profile': (context) => const ProfilePage(),
+            '/notifications': (context) => const NotificationsPage(),
+            '/messages': (context) => const MessagesPage(),
+            '/activity': (context) => const ActivityPage(),
+            '/admin': (context) => const AdminPage(),
+            '/settings': (context) => const SettingsPage(),
+          },
+        );
+      },
+    );
+  }
+}

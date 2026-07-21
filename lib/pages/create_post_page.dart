@@ -1,0 +1,387 @@
+import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import '../widgets/responsive_app_shell.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../services/post_service.dart';
+import '../services/supabase_storage_service.dart';
+
+class CreatePostPage extends StatefulWidget {
+  const CreatePostPage({super.key});
+
+  @override
+  State<CreatePostPage> createState() => _CreatePostPageState();
+}
+
+class _CreatePostPageState extends State<CreatePostPage> {
+  final textController = TextEditingController();
+  final postService = PostService();
+
+  String? selectedFileName;
+  String? selectedFileType;
+  XFile? selectedImageFile;
+  XFile? selectedVideoFile;
+  bool isPosting = false;
+  bool isUploadingFile = false;
+
+  Future<void> pickImage() async {
+    final picker = ImagePicker();
+
+    final XFile? image = await picker.pickImage(source: ImageSource.gallery);
+
+    if (image == null) return;
+
+    setState(() {
+      selectedFileName = image.name;
+      selectedFileType = "image";
+      selectedImageFile = image;
+      selectedVideoFile = null;
+    });
+  }
+
+  Future<void> pickVideo() async {
+    final picker = ImagePicker();
+
+    final XFile? video = await picker.pickVideo(source: ImageSource.gallery);
+
+    if (video == null) return;
+
+    setState(() {
+      selectedFileName = video.name;
+      selectedFileType = "video";
+      selectedImageFile = null;
+      selectedVideoFile = video;
+    });
+  }
+
+  Future<void> submitPost() async {
+    final text = textController.text.trim();
+    final user = FirebaseAuth.instance.currentUser;
+
+    if (user == null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text("You must be logged in")));
+      return;
+    }
+
+    if (text.isEmpty &&
+        selectedImageFile == null &&
+        selectedVideoFile == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Write something or choose a file")),
+      );
+      return;
+    }
+
+    try {
+      setState(() {
+        isPosting = true;
+        isUploadingFile =
+            selectedImageFile != null || selectedVideoFile != null;
+      });
+
+      final selectedFile = selectedImageFile ?? selectedVideoFile;
+
+      debugPrint("create_post: selectedFileName=$selectedFileName");
+      debugPrint("create_post: selectedFileType=$selectedFileType");
+      if (selectedFile != null) {
+        debugPrint("create_post: starting Supabase Storage upload");
+      }
+
+      await postService.createPost(
+        text,
+        mediaFile: selectedFile,
+        fileName: selectedFileName,
+        fileType: selectedFileType,
+        onUploadProgress: (progress) {
+          debugPrint(
+            "create_post: upload progress ${(progress * 100).toStringAsFixed(0)}%",
+          );
+        },
+      );
+
+      textController.clear();
+
+      setState(() {
+        selectedFileName = null;
+        selectedFileType = null;
+        selectedImageFile = null;
+        selectedVideoFile = null;
+      });
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Post created successfully")),
+      );
+
+      Navigator.pushReplacementNamed(context, "/feed");
+    } on StorageUploadException catch (e) {
+      debugPrint(
+        'create_post StorageUploadException: code=${e.code}, message=${e.message}',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Failed to create post: [${e.code ?? "upload-error"}] ${e.message}',
+          ),
+        ),
+      );
+    } catch (e) {
+      debugPrint('create_post error: $e');
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text("Failed to create post: $e")));
+    } finally {
+      if (mounted) {
+        setState(() {
+          isPosting = false;
+          isUploadingFile = false;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    textController.dispose();
+    super.dispose();
+  }
+
+  Widget filePreview() {
+    if (selectedFileName == null) {
+      return Builder(
+        builder: (context) {
+          final colorScheme = Theme.of(context).colorScheme;
+          return Container(
+            height: 170,
+            width: double.infinity,
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: colorScheme.outlineVariant),
+            ),
+            child: Center(
+              child: Text(
+                "No image or video selected yet",
+                style: TextStyle(color: colorScheme.onSurfaceVariant),
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    return Builder(
+      builder: (context) {
+        final colorScheme = Theme.of(context).colorScheme;
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: colorScheme.primary),
+          ),
+          child: Row(
+            children: [
+              Icon(
+                selectedFileType == "image" ? Icons.image : Icons.video_library,
+                color: colorScheme.primary,
+                size: 36,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  selectedFileName!,
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                onPressed: isPosting
+                    ? null
+                    : () {
+                        setState(() {
+                          selectedFileName = null;
+                          selectedFileType = null;
+                          selectedImageFile = null;
+                          selectedVideoFile = null;
+                        });
+                      },
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Widget uploadButton(IconData icon, String label, VoidCallback onTap) {
+    return OutlinedButton.icon(
+      onPressed: isPosting ? null : onTap,
+      icon: Icon(icon),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isMobile =
+        MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return ResponsiveAppShell(
+      activeRoute: "/create-post",
+      title: "Create Post",
+      backgroundColor: theme.scaffoldBackgroundColor,
+      child: Container(
+        color: theme.scaffoldBackgroundColor,
+        padding: EdgeInsets.all(isMobile ? 16 : 36),
+        child: Center(
+          child: SingleChildScrollView(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: isMobile ? double.infinity : 760,
+              ),
+              child: Container(
+                width: double.infinity,
+                padding: EdgeInsets.all(isMobile ? 20 : 32),
+                decoration: BoxDecoration(
+                  color: colorScheme.surface,
+                  borderRadius: BorderRadius.circular(isMobile ? 20 : 28),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      "Create New Post",
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: isMobile ? 24 : 32,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    const Text(
+                      "Share text, images, or videos with CyberSafe users.",
+                      softWrap: true,
+                      style: TextStyle(color: Color(0xFF64748B), fontSize: 16),
+                    ),
+                    const SizedBox(height: 28),
+                    TextField(
+                      controller: textController,
+                      maxLines: 5,
+                      enabled: !isPosting,
+                      decoration: InputDecoration(
+                        hintText: "What's on your mind?",
+                        filled: true,
+                        fillColor: colorScheme.surfaceContainerHighest,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(18),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    if (isMobile) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        child: uploadButton(
+                          Icons.image,
+                          "Add Image",
+                          pickImage,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      SizedBox(
+                        width: double.infinity,
+                        child: uploadButton(
+                          Icons.video_library,
+                          "Add Video",
+                          pickVideo,
+                        ),
+                      ),
+                    ] else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: uploadButton(
+                              Icons.image,
+                              "Add Image",
+                              pickImage,
+                            ),
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: uploadButton(
+                              Icons.video_library,
+                              "Add Video",
+                              pickVideo,
+                            ),
+                          ),
+                        ],
+                      ),
+                    const SizedBox(height: 24),
+                    filePreview(),
+                    const SizedBox(height: 30),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 56,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF5548F5),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                        ),
+                        onPressed: isPosting ? null : submitPost,
+                        child: isUploadingFile
+                            ? const Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                  SizedBox(width: 12),
+                                  Text(
+                                    "Uploading file...",
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : const Text(
+                                "Post",
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 17,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

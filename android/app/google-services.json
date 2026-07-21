@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "963442347628",
+    "project_id": "detecting-32942",
+    "storage_bucket": "detecting-32942.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:963442347628:android:dc8c5d8b75bfb3fe1bd249",
+        "android_client_info": {
+          "package_name": "com.example.cybersafe"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBL6DRHCPgPaZxFhKI9EXGdU_ZnDfqVvRQ"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
