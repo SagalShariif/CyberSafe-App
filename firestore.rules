@@ -202,6 +202,28 @@ service cloud.firestore {
 
 
 
+    // Social Live Lobby sessions (Phase 1 — discovery / Go Live / End Live).
+
+    match /live_sessions/{sessionId} {
+
+      allow read: if isSignedIn();
+
+      allow create: if isSignedIn()
+
+        && request.resource.data.hostId == request.auth.uid
+
+        && request.resource.data.status == 'live';
+
+      allow update: if isSignedIn()
+
+        && resource.data.hostId == request.auth.uid;
+
+      allow delete: if false;
+
+    }
+
+
+
     // Collection group rules for cross-path queries (likes, followers, following).
 
     match /{path=**}/likes/{likeUserId} {

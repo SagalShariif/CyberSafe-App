@@ -148,6 +148,13 @@ class SideBar extends StatelessWidget {
                       inDrawer: inDrawer,
                     ),
                     SidebarItem(
+                      icon: Icons.podcasts_outlined,
+                      title: "Live",
+                      route: "/live",
+                      activeRoute: activeRoute,
+                      inDrawer: inDrawer,
+                    ),
+                    SidebarItem(
                       icon: Icons.record_voice_over_outlined,
                       title: "Live Moderation",
                       route: "/live-moderation",
