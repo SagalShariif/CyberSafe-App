@@ -915,6 +915,9 @@ class _ChatPanelState extends State<ChatPanel> {
         final warning = (moderation['warning'] as Map?) ?? {};
         final transcript = (moderation['transcript'] ?? '').toString();
         final note = (moderation['timestamp_note'] ?? '').toString();
+        final censoredUrl =
+            MediaModerationService.censoredDownloadUrl(moderation);
+        final hasCensored = censoredUrl != null && censoredUrl.isNotEmpty;
         final proceed = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
@@ -924,7 +927,7 @@ class _ChatPanelState extends State<ChatPanel> {
                 '${warning['message'] ?? 'Bullying language was detected in this recording.'}\n\n'
                 'Transcript: ${transcript.isEmpty ? '(empty)' : transcript}\n\n'
                 '$note\n\n'
-                'A beep-censored copy was generated on the server; the original file was not overwritten.',
+                '${hasCensored ? 'A beep-censored copy is available for the matched bad-word segments.' : 'No beep-censored copy was created; the original audio is unchanged.'}',
               ),
             ),
             actions: [
@@ -934,7 +937,9 @@ class _ChatPanelState extends State<ChatPanel> {
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('Send censored version'),
+                child: Text(
+                  hasCensored ? 'Send censored version' : 'Send original',
+                ),
               ),
             ],
           ),
@@ -943,25 +948,13 @@ class _ChatPanelState extends State<ChatPanel> {
           return;
         }
 
-        final censoredUrl =
-            MediaModerationService.censoredDownloadUrl(moderation);
-        if (censoredUrl == null || censoredUrl.isEmpty) {
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Censored audio was not available. Voice message was not sent.',
-              ),
-            ),
-          );
-          return;
-        }
-
-        audioPathToSend =
-            await MediaModerationService.downloadCensoredFile(censoredUrl);
-        // Original recording is not sent; clean it up locally.
-        if (audioPathToSend != filePath) {
-          await deleteLocalFile(filePath);
+        if (hasCensored) {
+          audioPathToSend =
+              await MediaModerationService.downloadCensoredFile(censoredUrl!);
+          // Original recording is not sent; clean it up locally.
+          if (audioPathToSend != filePath) {
+            await deleteLocalFile(filePath);
+          }
         }
       }
 
