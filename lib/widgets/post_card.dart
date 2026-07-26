@@ -10,11 +10,13 @@ import '../services/comment_service.dart';
 import '../services/like_service.dart';
 import '../services/post_service.dart';
 import '../services/user_service.dart';
+import '../services/bullying_service.dart';
 import '../utils/media_helpers.dart';
 import '../pages/messages_page.dart';
 import '../pages/profile_page.dart';
 import '../pages/user_list_page.dart';
 import '../utils/firestore_debug.dart';
+import '../widgets/bullying_rewrite_sheet.dart';
 import 'comment_tile.dart';
 import 'feed_video_player.dart';
 
@@ -662,10 +664,58 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     super.dispose();
   }
 
-  Future<void> _submitComment() async {
+  Future<void> _submitComment({bool skipBullyingCheck = false}) async {
     final text = _commentController.text.trim();
     final user = FirebaseAuth.instance.currentUser;
     if (text.isEmpty || user == null || _isSending) return;
+
+    if (!skipBullyingCheck) {
+      setState(() => _isSending = true);
+      var proceedToSend = false;
+      try {
+        final result = await BullyingService.predict(text);
+        final aiUnavailable = result['aiUnavailable'] == true;
+        final isBullying = result['is_bullying'] == true;
+
+        if (!aiUnavailable && isBullying) {
+          final suggestions = await BullyingService.suggestRewrites(text);
+          if (!mounted) return;
+
+          setState(() => _isSending = false);
+
+          final sheetResult = await showBullyingRewriteSheet(
+            context: context,
+            originalText: text,
+            suggestions: suggestions,
+          );
+          if (!mounted) return;
+
+          switch (sheetResult?.choice) {
+            case BullyingRewriteChoice.useSuggestion:
+              final suggestion = sheetResult!.suggestion;
+              if (suggestion != null && suggestion.isNotEmpty) {
+                _commentController.text = suggestion;
+                _commentController.selection = TextSelection.collapsed(
+                  offset: suggestion.length,
+                );
+              }
+              return;
+            case BullyingRewriteChoice.sendAnyway:
+              await _submitComment(skipBullyingCheck: true);
+              return;
+            case BullyingRewriteChoice.cancel:
+            case null:
+              return;
+          }
+        }
+
+        proceedToSend = true;
+      } finally {
+        if (mounted && !proceedToSend) {
+          setState(() => _isSending = false);
+        }
+      }
+    }
 
     final pendingId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
     final userName = user.displayName ?? 'You';

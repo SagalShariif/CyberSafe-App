@@ -241,6 +241,19 @@ class SettingsPage extends StatelessWidget {
                 ),
                 const SizedBox(height: 24),
                 _SettingsSection(
+                  title: 'Safety',
+                  children: [
+                    _SettingsActionTile(
+                      icon: Icons.record_voice_over_outlined,
+                      title: 'Live voice moderation',
+                      onTap: () {
+                        Navigator.pushNamed(context, '/live-moderation');
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 24),
+                _SettingsSection(
                   title: 'Privacy',
                   children: [
                     _SettingsSwitchTile(

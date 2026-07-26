@@ -9,8 +9,12 @@ import '../models/conversation_model.dart';
 import '../models/message_model.dart';
 import '../services/chat_service.dart';
 import '../services/user_service.dart';
+import '../services/bullying_service.dart';
+import '../services/media_moderation_service.dart';
 import '../utils/firestore_debug.dart';
+import '../utils/local_file_helper.dart';
 import '../utils/media_helpers.dart';
+import '../widgets/bullying_rewrite_sheet.dart';
 import '../widgets/conversation_tile.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/responsive_app_shell.dart';
@@ -707,10 +711,62 @@ class _ChatPanelState extends State<ChatPanel> {
     });
   }
 
-  Future<void> _sendMessage({String? retryText, String? retryTempId}) async {
+  Future<void> _sendMessage({
+    String? retryText,
+    String? retryTempId,
+    bool skipBullyingCheck = false,
+  }) async {
     final text = (retryText ?? _controller.text).trim();
     final user = FirebaseAuth.instance.currentUser;
     if (text.isEmpty || user == null || _chatId == null || _isSending) return;
+
+    if (!skipBullyingCheck && retryTempId == null) {
+      setState(() => _isSending = true);
+      var proceedToSend = false;
+      try {
+        final result = await BullyingService.predict(text);
+        final aiUnavailable = result['aiUnavailable'] == true;
+        final isBullying = result['is_bullying'] == true;
+
+        if (!aiUnavailable && isBullying) {
+          final suggestions = await BullyingService.suggestRewrites(text);
+          if (!mounted) return;
+
+          setState(() => _isSending = false);
+
+          final sheetResult = await showBullyingRewriteSheet(
+            context: context,
+            originalText: text,
+            suggestions: suggestions,
+          );
+          if (!mounted) return;
+
+          switch (sheetResult?.choice) {
+            case BullyingRewriteChoice.useSuggestion:
+              final suggestion = sheetResult!.suggestion;
+              if (suggestion != null && suggestion.isNotEmpty) {
+                _controller.text = suggestion;
+                _controller.selection = TextSelection.collapsed(
+                  offset: suggestion.length,
+                );
+              }
+              return;
+            case BullyingRewriteChoice.sendAnyway:
+              await _sendMessage(retryText: text, skipBullyingCheck: true);
+              return;
+            case BullyingRewriteChoice.cancel:
+            case null:
+              return;
+          }
+        }
+
+        proceedToSend = true;
+      } finally {
+        if (mounted && !proceedToSend) {
+          setState(() => _isSending = false);
+        }
+      }
+    }
 
     final tempId =
         retryTempId ?? 'pending_${DateTime.now().microsecondsSinceEpoch}';
@@ -841,12 +897,79 @@ class _ChatPanelState extends State<ChatPanel> {
       _isSendingVoice = true;
     });
 
+    var audioPathToSend = filePath;
+
     try {
+      // Pre-send Somali ASR bullying check (does not change ChatService).
+      Map<String, dynamic>? moderation;
+      try {
+        moderation = await MediaModerationService.moderateAudio(
+          filePath: filePath,
+        );
+      } catch (e) {
+        debugPrint('Voice moderation unavailable, sending original: $e');
+      }
+
+      if (moderation != null && moderation['is_bullying'] == true) {
+        if (!mounted) return;
+        final warning = (moderation['warning'] as Map?) ?? {};
+        final transcript = (moderation['transcript'] ?? '').toString();
+        final note = (moderation['timestamp_note'] ?? '').toString();
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Voice message flagged'),
+            content: SingleChildScrollView(
+              child: Text(
+                '${warning['message'] ?? 'Bullying language was detected in this recording.'}\n\n'
+                'Transcript: ${transcript.isEmpty ? '(empty)' : transcript}\n\n'
+                '$note\n\n'
+                'A beep-censored copy was generated on the server; the original file was not overwritten.',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Discard'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Send censored version'),
+              ),
+            ],
+          ),
+        );
+        if (proceed != true) {
+          return;
+        }
+
+        final censoredUrl =
+            MediaModerationService.censoredDownloadUrl(moderation);
+        if (censoredUrl == null || censoredUrl.isEmpty) {
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Censored audio was not available. Voice message was not sent.',
+              ),
+            ),
+          );
+          return;
+        }
+
+        audioPathToSend =
+            await MediaModerationService.downloadCensoredFile(censoredUrl);
+        // Original recording is not sent; clean it up locally.
+        if (audioPathToSend != filePath) {
+          await deleteLocalFile(filePath);
+        }
+      }
+
       await ChatService.sendVoiceMessage(
         conversationDocId: _chatId!,
         senderId: user.uid,
         receiverId: widget.otherUserId,
-        localAudioPath: filePath,
+        localAudioPath: audioPathToSend,
         durationMs: duration.inMilliseconds,
       );
       _scrollToBottom();

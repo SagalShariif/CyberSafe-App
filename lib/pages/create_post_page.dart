@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import '../widgets/responsive_app_shell.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../services/media_moderation_service.dart';
 import '../services/post_service.dart';
 import '../services/supabase_storage_service.dart';
 
@@ -81,6 +82,50 @@ class _CreatePostPageState extends State<CreatePostPage> {
       });
 
       final selectedFile = selectedImageFile ?? selectedVideoFile;
+
+      // Pre-upload video bullying check via local ASR (PostService unchanged).
+      if (selectedVideoFile != null) {
+        try {
+          final moderation = await MediaModerationService.moderateVideo(
+            filePath: selectedVideoFile!.path,
+          );
+          if (moderation['is_bullying'] == true) {
+            if (!mounted) return;
+            final warning = (moderation['warning'] as Map?) ?? {};
+            final transcript = (moderation['transcript'] ?? '').toString();
+            final note = (moderation['timestamp_note'] ?? '').toString();
+            final proceed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Video flagged'),
+                content: SingleChildScrollView(
+                  child: Text(
+                    '${warning['message'] ?? 'Bullying language was detected in this video.'}\n\n'
+                    'Transcript: ${transcript.isEmpty ? '(empty)' : transcript}\n\n'
+                    '$note\n\n'
+                    'A beep-censored copy was generated on the server; the original file was not overwritten.',
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Post anyway'),
+                  ),
+                ],
+              ),
+            );
+            if (proceed != true) {
+              return;
+            }
+          }
+        } catch (e) {
+          debugPrint('Video moderation unavailable, posting anyway: $e');
+        }
+      }
 
       debugPrint("create_post: selectedFileName=$selectedFileName");
       debugPrint("create_post: selectedFileType=$selectedFileType");
