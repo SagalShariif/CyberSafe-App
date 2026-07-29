@@ -202,7 +202,17 @@ service cloud.firestore {
 
 
 
-    // Social Live Lobby sessions (Phase 1 — discovery / Go Live / End Live).
+    // Social Live Lobby sessions + WebRTC signaling (Phase 2).
+
+    function onlyLiveViewerCountChanged() {
+
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount'])
+
+        && resource.data.status == 'live';
+
+    }
+
+
 
     match /live_sessions/{sessionId} {
 
@@ -214,11 +224,53 @@ service cloud.firestore {
 
         && request.resource.data.status == 'live';
 
-      allow update: if isSignedIn()
+      allow update: if isSignedIn() && (
 
-        && resource.data.hostId == request.auth.uid;
+        resource.data.hostId == request.auth.uid
+
+        || onlyLiveViewerCountChanged()
+
+      );
 
       allow delete: if false;
+
+
+
+      match /viewers/{viewerId} {
+
+        allow read: if isSignedIn();
+
+        allow create, delete: if isSignedIn()
+
+          && request.auth.uid == viewerId;
+
+        allow update: if false;
+
+      }
+
+
+
+      match /signaling/{docId} {
+
+        allow read, write: if isSignedIn();
+
+      }
+
+
+
+      match /hostCandidates/{docId} {
+
+        allow read, write: if isSignedIn();
+
+      }
+
+
+
+      match /viewerCandidates/{docId} {
+
+        allow read, write: if isSignedIn();
+
+      }
 
     }
 

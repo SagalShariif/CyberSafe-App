@@ -46,6 +46,8 @@
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>CyberSafe needs microphone access so you can record and send voice messages.</string>
+	<string>CyberSafe needs microphone access so you can record voice messages and go live.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>CyberSafe needs camera access so you can broadcast a live video session.</string>
 </dict>
 </plist>

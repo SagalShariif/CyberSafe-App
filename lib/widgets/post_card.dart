@@ -678,7 +678,6 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
         final isBullying = result['is_bullying'] == true;
 
         if (!aiUnavailable && isBullying) {
-          final suggestions = await BullyingService.suggestRewrites(text);
           if (!mounted) return;
 
           setState(() => _isSending = false);
@@ -686,19 +685,12 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
           final sheetResult = await showBullyingRewriteSheet(
             context: context,
             originalText: text,
-            suggestions: suggestions,
           );
           if (!mounted) return;
 
           switch (sheetResult?.choice) {
-            case BullyingRewriteChoice.useSuggestion:
-              final suggestion = sheetResult!.suggestion;
-              if (suggestion != null && suggestion.isNotEmpty) {
-                _commentController.text = suggestion;
-                _commentController.selection = TextSelection.collapsed(
-                  offset: suggestion.length,
-                );
-              }
+            case BullyingRewriteChoice.editMessage:
+              // Keep original text in the field for editing.
               return;
             case BullyingRewriteChoice.sendAnyway:
               await _submitComment(skipBullyingCheck: true);

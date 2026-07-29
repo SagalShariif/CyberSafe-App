@@ -139,4 +139,68 @@ class LiveSessionService {
 
     await ref.update({'heartbeatAt': FieldValue.serverTimestamp()});
   }
+
+  static CollectionReference<Map<String, dynamic>> viewersRef(String sessionId) {
+    return _sessions.doc(sessionId).collection('viewers');
+  }
+
+  /// Join as the single viewer for Phase 2 (one host + one viewer).
+  static Future<void> joinAsViewer({
+    required String sessionId,
+    required String viewerId,
+    required String displayName,
+  }) async {
+    final ref = _sessions.doc(sessionId);
+    final snap = await ref.get();
+    if (!snap.exists) {
+      throw StateError('Live session not found.');
+    }
+    final data = snap.data() ?? {};
+    if (data['status']?.toString() != LiveSessionModel.statusLive) {
+      throw StateError('This live has already ended.');
+    }
+    if (data['hostId']?.toString() == viewerId) {
+      throw StateError('Host cannot join as a viewer.');
+    }
+
+    final viewers = viewersRef(sessionId);
+    final existing = await viewers.get();
+    final alreadyIn = existing.docs.any((d) => d.id == viewerId);
+    if (!alreadyIn && existing.docs.isNotEmpty) {
+      throw StateError(
+        'This live already has a viewer. Phase 2 supports one viewer only.',
+      );
+    }
+
+    await viewers.doc(viewerId).set({
+      'uid': viewerId,
+      'displayName': displayName,
+      'joinedAt': FieldValue.serverTimestamp(),
+    });
+
+    final countSnap = await viewers.get();
+    await ref.update({'viewerCount': countSnap.docs.length});
+    debugPrint(
+      'LiveSessionService.joinAsViewer: sessionId=$sessionId viewerId=$viewerId count=${countSnap.docs.length}',
+    );
+  }
+
+  static Future<void> leaveAsViewer({
+    required String sessionId,
+    required String viewerId,
+  }) async {
+    final ref = _sessions.doc(sessionId);
+    final viewerRef = viewersRef(sessionId).doc(viewerId);
+    await viewerRef.delete().catchError((_) {});
+
+    final countSnap = await viewersRef(sessionId).get();
+    final snap = await ref.get();
+    if (snap.exists &&
+        snap.data()?['status']?.toString() == LiveSessionModel.statusLive) {
+      await ref.update({'viewerCount': countSnap.docs.length});
+    }
+    debugPrint(
+      'LiveSessionService.leaveAsViewer: sessionId=$sessionId viewerId=$viewerId',
+    );
+  }
 }

@@ -7,6 +7,7 @@ import '../models/live_session_model.dart';
 import '../services/live_session_service.dart';
 import '../widgets/responsive_app_shell.dart';
 import 'live_host_page.dart';
+import 'live_viewer_page.dart';
 
 /// Social Live Lobby (Phase 1): list active lives + Go Live / End Live.
 ///
@@ -161,14 +162,24 @@ class _LiveLobbyPageState extends State<LiveLobbyPage> {
 
   Future<void> _openHostPage(LiveSessionModel session) async {
     if (!context.mounted) return;
-    await Navigator.push<void>(
-      context,
+    final navigator = Navigator.of(context);
+    await navigator.push<void>(
       MaterialPageRoute<void>(
         builder: (_) => LiveHostPage(session: session),
       ),
     );
     if (!mounted) return;
     await _loadMyLiveSession();
+  }
+
+  Future<void> _openViewerPage(LiveSessionModel session) async {
+    if (!context.mounted) return;
+    final navigator = Navigator.of(context);
+    await navigator.push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => LiveViewerPage(session: session),
+      ),
+    );
   }
 
   String _formatStartedAt(DateTime? startedAt) {
@@ -399,14 +410,7 @@ class _LiveLobbyPageState extends State<LiveLobbyPage> {
                           unawaited(_openHostPage(session));
                           return;
                         }
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Joining streams arrives in a later phase. '
-                              'Session: ${session.title}',
-                            ),
-                          ),
-                        );
+                        unawaited(_openViewerPage(session));
                       },
                     );
                   },

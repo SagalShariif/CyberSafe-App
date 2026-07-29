@@ -9,27 +9,25 @@ class LiveModerationPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
     return ResponsiveAppShell(
       activeRoute: '/live-moderation',
       title: 'Live voice moderation',
-      child: const SingleChildScrollView(
-        padding: EdgeInsets.all(16),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Speak in Somali. Audio is sent in short chunks (not concurrently), '
-              'transcribed with the local ASR model, then checked for bullying.',
-              style: TextStyle(height: 1.35),
+              'Real-time Somali speech moderation',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+                fontWeight: FontWeight.w500,
+              ),
             ),
-            SizedBox(height: 8),
-            Text(
-              '1st detection: gentle warning · 2nd: stronger warning · '
-              '3rd: session stops temporarily.',
-              style: TextStyle(height: 1.35, fontSize: 13),
-            ),
-            SizedBox(height: 20),
-            LiveModerationRecorder(),
+            const SizedBox(height: 16),
+            const LiveModerationRecorder(),
           ],
         ),
       ),

@@ -5,7 +5,9 @@ import 'package:http/http.dart' as http;
 
 class BullyingService {
   // Windows Desktop
-  static const String baseUrl = "https://cybersafe-model.onrender.com";
+  // static const String baseUrl = "https://cybersafe-model.onrender.com";
+  static const String baseUrl =
+    "http://10.249.193.222:8000";
   // Android Emulator
   // static const String baseUrl = "http://10.0.2.2:8000";
 

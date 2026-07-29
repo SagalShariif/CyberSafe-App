@@ -43,6 +43,28 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
   String? _status;
   String? _error;
 
+  String get _statusChipLabel {
+    if (_sessionStopped || (_status != null && _status!.startsWith('Session stopped'))) {
+      return 'Stopped';
+    }
+    if (_isUploading) return 'Processing';
+    if (_isRunning) return 'Listening';
+    return 'Ready';
+  }
+
+  Color _statusChipColor(ColorScheme scheme) {
+    switch (_statusChipLabel) {
+      case 'Listening':
+        return const Color(0xFF16A34A);
+      case 'Processing':
+        return const Color(0xFF2563EB);
+      case 'Stopped':
+        return const Color(0xFFDC2626);
+      default:
+        return scheme.onSurfaceVariant;
+    }
+  }
+
   @override
   void dispose() {
     unawaited(_stopInternal(deleteCurrent: true));
@@ -189,6 +211,12 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
               .toList() ??
           const <String>[];
 
+      // Keep technical ASR/censor notes in logs only (not in UI).
+      final timestampNote = result['timestamp_note']?.toString();
+      if (timestampNote != null && timestampNote.isNotEmpty) {
+        debugPrint('Live chunk ${index + 1} timestamp_note: $timestampNote');
+      }
+
       if (!mounted) return;
 
       setState(() {
@@ -203,7 +231,7 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
             censoredTranscript: censored,
             isBullying: isBullying,
             detectedTerms: terms,
-            timestampNote: result['timestamp_note']?.toString(),
+            warningNumber: isBullying ? count : null,
           ),
         );
         _warningCount = count;
@@ -246,7 +274,9 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final chipColor = _statusChipColor(colorScheme);
     final showRedBanner =
         _warningAction == 'gentle_warning' ||
         _warningAction == 'strong_warning' ||
@@ -255,15 +285,70 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (showRedBanner && _warningMessage != null)
+        // Compact header: status chip + warning badge
+        Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: chipColor.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: chipColor.withValues(alpha: 0.35)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: chipColor,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    _statusChipLabel,
+                    style: TextStyle(
+                      color: chipColor,
+                      fontWeight: FontWeight.w700,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+              decoration: BoxDecoration(
+                color: _warningCount > 0
+                    ? const Color(0xFFDC2626).withValues(alpha: 0.12)
+                    : colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                '$_warningCount/3',
+                style: TextStyle(
+                  color: _warningCount > 0
+                      ? const Color(0xFFDC2626)
+                      : colorScheme.onSurfaceVariant,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 12,
+                ),
+              ),
+            ),
+          ],
+        ),
+        if (showRedBanner && _warningMessage != null) ...[
+          const SizedBox(height: 12),
           Container(
-            margin: const EdgeInsets.only(bottom: 12),
-            padding: const EdgeInsets.all(14),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: _warningAction == 'stop_session'
                   ? const Color(0xFF7F1D1D)
                   : const Color(0xFFDC2626),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -272,15 +357,15 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
                   _warningAction == 'stop_session'
                       ? 'Session stopped'
                       : _warningAction == 'strong_warning'
-                          ? 'Strong warning ($_warningCount/3)'
-                          : 'Warning ($_warningCount/3)',
+                          ? 'Strong warning'
+                          : 'Warning',
                   style: const TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w700,
-                    fontSize: 16,
+                    fontSize: 14,
                   ),
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 Text(
                   _warningMessage!,
                   style: const TextStyle(color: Colors.white, fontSize: 13),
@@ -288,45 +373,64 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
               ],
             ),
           ),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                _status ?? 'Ready for live moderation',
-                style: TextStyle(
-                  color: colorScheme.onSurfaceVariant,
-                  fontWeight: FontWeight.w600,
-                ),
+        ],
+        const SizedBox(height: 20),
+        // Large central mic / status area
+        Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 280),
+            width: 132,
+            height: 132,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _isRunning
+                  ? const Color(0xFF16A34A).withValues(alpha: 0.12)
+                  : colorScheme.surfaceContainerHighest,
+              border: Border.all(
+                color: _isRunning
+                    ? const Color(0xFF16A34A)
+                    : colorScheme.outlineVariant,
+                width: 2.5,
               ),
+              boxShadow: _isRunning
+                  ? [
+                      BoxShadow(
+                        color: const Color(0xFF16A34A).withValues(alpha: 0.25),
+                        blurRadius: 24,
+                        spreadRadius: 2,
+                      ),
+                    ]
+                  : null,
             ),
-            Text(
-              'Warnings: $_warningCount/3',
-              style: TextStyle(
-                color: _warningCount > 0
-                    ? const Color(0xFFDC2626)
-                    : colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w700,
-              ),
+            child: Icon(
+              _sessionStopped
+                  ? Icons.mic_off_rounded
+                  : _isRunning
+                      ? Icons.mic_rounded
+                      : Icons.mic_none_rounded,
+              size: 52,
+              color: _isRunning
+                  ? const Color(0xFF16A34A)
+                  : colorScheme.onSurfaceVariant,
             ),
-          ],
+          ),
         ),
-        const SizedBox(height: 8),
-        SwitchListTile(
-          contentPadding: EdgeInsets.zero,
-          title: const Text('Mute / beep flagged chunks'),
-          value: _muteFlaggedChunks,
-          onChanged: _sessionStopped
-              ? null
-              : (v) => setState(() => _muteFlaggedChunks = v),
-        ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 20),
+        // Transcript card
         Container(
-          constraints: const BoxConstraints(minHeight: 120),
-          padding: const EdgeInsets.all(14),
+          constraints: const BoxConstraints(minHeight: 100),
+          padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerHighest,
-            borderRadius: BorderRadius.circular(12),
+            color: colorScheme.surface,
+            borderRadius: BorderRadius.circular(18),
             border: Border.all(color: colorScheme.outlineVariant),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                blurRadius: 12,
+                offset: const Offset(0, 4),
+              ),
+            ],
           ),
           child: _liveTranscript.isEmpty
               ? Text(
@@ -349,97 +453,190 @@ class _LiveModerationRecorderState extends State<LiveModerationRecorder> {
             style: const TextStyle(color: Color(0xFFDC2626), fontSize: 13),
           ),
         ],
-        const SizedBox(height: 16),
-        Row(
-          children: [
-            Expanded(
-              child: ElevatedButton.icon(
-                onPressed: _isRunning ? null : _startSession,
-                icon: const Icon(Icons.mic),
-                label: const Text('Start live session'),
-              ),
+        const SizedBox(height: 12),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          title: const Text('Beep harmful words'),
+          value: _muteFlaggedChunks,
+          onChanged: _sessionStopped
+              ? null
+              : (v) => setState(() => _muteFlaggedChunks = v),
+        ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _isRunning ? null : _startSession,
+          icon: const Icon(Icons.mic),
+          label: const Text('Start session'),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size.fromHeight(48),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
             ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: _isRunning
-                    ? () => unawaited(_stopSession(reason: 'Session stopped by user'))
-                    : null,
-                icon: const Icon(Icons.stop),
-                label: const Text('Stop'),
-              ),
+          ),
+        ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: _isRunning
+              ? () => unawaited(_stopSession(reason: 'Session stopped by user'))
+              : null,
+          icon: const Icon(Icons.stop, size: 18),
+          label: const Text('Stop'),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(40),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
             ),
-          ],
+          ),
         ),
         if (_isUploading)
           const Padding(
             padding: EdgeInsets.only(top: 12),
             child: LinearProgressIndicator(),
           ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 24),
         Text(
           'Chunk results',
-          style: Theme.of(context).textTheme.titleMedium,
+          style: theme.textTheme.titleSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+          ),
         ),
         const SizedBox(height: 8),
         if (_chunks.isEmpty)
           Text(
-            'No chunks yet. Speak for a few seconds after starting.',
-            style: TextStyle(color: colorScheme.onSurfaceVariant),
+            'No chunks yet.',
+            style: TextStyle(color: colorScheme.onSurfaceVariant, fontSize: 13),
           )
         else
-          ..._chunks.reversed.map((c) {
-            return Card(
-              margin: const EdgeInsets.only(bottom: 8),
-              color: c.isBullying
-                  ? const Color(0xFFFFEBEE)
-                  : colorScheme.surface,
-              child: ListTile(
-                title: Text('Chunk ${c.index + 1}'),
-                subtitle: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SizedBox(height: 4),
-                    BlurredCommentText(
-                      text: c.isBullying
-                          ? (c.censoredTranscript.isNotEmpty
-                              ? c.censoredTranscript
-                              : c.transcript)
-                          : c.transcript,
-                      isBullying: c.isBullying,
-                    ),
-                    if (c.detectedTerms.isNotEmpty)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          'Detected: ${c.detectedTerms.join(', ')}',
-                          style: const TextStyle(
-                            color: Color(0xFFB91C1C),
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    if (c.isBullying && c.timestampNote != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 4),
-                        child: Text(
-                          c.timestampNote!,
-                          style: TextStyle(
-                            color: colorScheme.onSurfaceVariant,
-                            fontSize: 11,
-                            fontStyle: FontStyle.italic,
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-                trailing: c.isBullying
-                    ? const Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626))
-                    : const Icon(Icons.check_circle_outline, color: Color(0xFF16A34A)),
-              ),
-            );
-          }),
+          ..._chunks.reversed.map((c) => _ChunkResultTile(chunk: c)),
       ],
+    );
+  }
+}
+
+class _ChunkResultTile extends StatelessWidget {
+  const _ChunkResultTile({required this.chunk});
+
+  final _ChunkResult chunk;
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final displayText = chunk.isBullying
+        ? (chunk.censoredTranscript.isNotEmpty
+            ? chunk.censoredTranscript
+            : chunk.transcript)
+        : chunk.transcript;
+
+    if (!chunk.isBullying) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: ExpansionTile(
+          tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+          childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: colorScheme.outlineVariant),
+          ),
+          collapsedShape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: colorScheme.outlineVariant),
+          ),
+          leading: const Icon(
+            Icons.check_circle_outline,
+            color: Color(0xFF16A34A),
+            size: 20,
+          ),
+          title: Text(
+            'Chunk ${chunk.index + 1}',
+            style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+          ),
+          subtitle: Text(
+            displayText.isEmpty ? '—' : displayText,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: colorScheme.onSurfaceVariant,
+              fontSize: 12,
+            ),
+          ),
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                displayText.isEmpty ? 'No speech detected.' : displayText,
+                style: const TextStyle(fontSize: 13, height: 1.35),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 6),
+      child: ExpansionTile(
+        tilePadding: const EdgeInsets.symmetric(horizontal: 8),
+        childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        backgroundColor: const Color(0xFFFFEBEE),
+        collapsedBackgroundColor: const Color(0xFFFFEBEE),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0xFFFECACA)),
+        ),
+        collapsedShape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: const BorderSide(color: Color(0xFFFECACA)),
+        ),
+        leading: const Icon(
+          Icons.warning_amber_rounded,
+          color: Color(0xFFDC2626),
+          size: 20,
+        ),
+        title: const Text(
+          'Harmful speech detected',
+          style: TextStyle(
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
+            color: Color(0xFFB91C1C),
+          ),
+        ),
+        subtitle: Text(
+          [
+            if (chunk.detectedTerms.isNotEmpty)
+              chunk.detectedTerms.join(', '),
+            if (chunk.warningNumber != null)
+              'Warning ${chunk.warningNumber}/3',
+          ].join(' · '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+        ),
+        children: [
+          if (chunk.detectedTerms.isNotEmpty)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Text(
+                  'Detected: ${chunk.detectedTerms.join(', ')}',
+                  style: const TextStyle(
+                    color: Color(0xFFB91C1C),
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: BlurredCommentText(
+              text: displayText,
+              isBullying: true,
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -450,7 +647,7 @@ class _ChunkResult {
   final String censoredTranscript;
   final bool isBullying;
   final List<String> detectedTerms;
-  final String? timestampNote;
+  final int? warningNumber;
 
   const _ChunkResult({
     required this.index,
@@ -458,6 +655,6 @@ class _ChunkResult {
     required this.censoredTranscript,
     required this.isBullying,
     required this.detectedTerms,
-    this.timestampNote,
+    this.warningNumber,
   });
 }
