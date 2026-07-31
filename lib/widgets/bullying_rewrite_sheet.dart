@@ -9,6 +9,57 @@ class BullyingRewriteResult {
   final BullyingRewriteChoice choice;
 }
 
+/// Warning dialog for blocked bullying text posts (no "Post Anyway").
+/// Returns `true` for Edit Post, `false` for Cancel. Never publishes.
+Future<bool?> showTextPostBullyingWarning(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        content: const Text(
+          'Qoraalkan waxaa laga helay hadal cagajugleyn ama aflagaado ah. '
+          'Fadlan wax ka beddel ka hor intaadan daabicin.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Edit Post'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
+/// Warning when text contains non-Somali words (strict language gate).
+/// Returns `true` for Edit Text, `false` for Cancel. Never publishes.
+Future<bool?> showSomaliLanguageWarning(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    builder: (dialogContext) {
+      return AlertDialog(
+        content: const Text(
+          'Fadlan ka saar erayada afafka kale ku qoran',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Edit Text'),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// Compact warning dialog shown when potentially harmful text is detected.
 Future<BullyingRewriteResult?> showBullyingRewriteSheet({
   required BuildContext context,

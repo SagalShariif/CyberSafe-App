@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../services/admin_service.dart';
 import '../services/auth_service.dart';
 import '../services/chat_service.dart';
+import '../services/friend_request_service.dart';
 import '../services/notification_service.dart';
 import '../services/user_service.dart';
 import '../theme/app_theme.dart';
@@ -139,6 +140,32 @@ class SideBar extends StatelessWidget {
                           inDrawer: inDrawer,
                           badgeCount: snap.data,
                         ),
+                      ),
+                    if (userId == null)
+                      SidebarItem(
+                        icon: Icons.person_add_alt_1_outlined,
+                        title: "Friend Requests",
+                        route: "/friend-requests",
+                        activeRoute: activeRoute,
+                        inDrawer: inDrawer,
+                      )
+                    else
+                      StreamBuilder<int>(
+                        stream:
+                            FriendRequestService.pendingIncomingCountStream(
+                          userId,
+                        ),
+                        builder: (context, snap) {
+                          final count = snap.hasError ? 0 : (snap.data ?? 0);
+                          return SidebarItem(
+                            icon: Icons.person_add_alt_1_outlined,
+                            title: "Friend Requests",
+                            route: "/friend-requests",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                            badgeCount: count,
+                          );
+                        },
                       ),
                     SidebarItem(
                       icon: Icons.history,

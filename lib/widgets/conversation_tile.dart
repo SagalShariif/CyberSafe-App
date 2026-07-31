@@ -122,7 +122,7 @@ class ConversationTile extends StatelessWidget {
                         Expanded(
                           child: Text(
                             lastMessagePreview.isEmpty
-                                ? 'Start a conversation'
+                                ? 'No messages yet'
                                 : lastMessagePreview,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,

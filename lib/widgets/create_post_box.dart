@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../services/bullying_service.dart';
 import '../services/post_service.dart';
+import '../services/somali_language_service.dart';
 import '../utils/media_helpers.dart';
+import 'bullying_rewrite_sheet.dart';
 
 class CreatePostBox extends StatefulWidget {
   const CreatePostBox({super.key});
@@ -14,11 +17,14 @@ class CreatePostBox extends StatefulWidget {
 
 class _CreatePostBoxState extends State<CreatePostBox> {
   final postController = TextEditingController();
+  final postFocusNode = FocusNode();
   final postService = PostService();
 
   bool isPosting = false;
 
   Future<void> submitPost() async {
+    if (isPosting) return;
+
     final text = postController.text.trim();
 
     if (text.isEmpty) {
@@ -30,6 +36,62 @@ class _CreatePostBoxState extends State<CreatePostBox> {
 
     try {
       setState(() => isPosting = true);
+
+      final language = await SomaliLanguageService.validate(text);
+      if (!mounted) return;
+
+      if (language['aiUnavailable'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Text check unavailable. Please try again.",
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (language['is_somali'] != true) {
+        final editText = await showSomaliLanguageWarning(context);
+        if (!mounted) return;
+        if (editText == true) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) postFocusNode.requestFocus();
+          });
+        } else {
+          postController.clear();
+          postFocusNode.unfocus();
+        }
+        return;
+      }
+
+      final result = await BullyingService.predict(text);
+      if (!mounted) return;
+
+      if (result['aiUnavailable'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              "Text check unavailable. Please try again.",
+            ),
+          ),
+        );
+        return;
+      }
+
+      if (result['is_bullying'] == true) {
+        final editPost = await showTextPostBullyingWarning(context);
+        if (!mounted) return;
+        if (editPost == true) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) postFocusNode.requestFocus();
+          });
+        } else {
+          postController.clear();
+          postFocusNode.unfocus();
+        }
+        return;
+      }
 
       await postService.createPost(text);
 
@@ -50,6 +112,7 @@ class _CreatePostBoxState extends State<CreatePostBox> {
 
   @override
   void dispose() {
+    postFocusNode.dispose();
     postController.dispose();
     super.dispose();
   }
@@ -124,6 +187,7 @@ class _CreatePostBoxState extends State<CreatePostBox> {
               const SizedBox(height: 12),
               TextField(
                 controller: postController,
+                focusNode: postFocusNode,
                 maxLines: 3,
                 minLines: 2,
                 decoration: InputDecoration(
@@ -170,7 +234,7 @@ class _CreatePostBoxState extends State<CreatePostBox> {
                             ),
                           )
                         : const Icon(Icons.send_rounded, size: 18),
-                    label: Text(isPosting ? "Posting..." : "Post"),
+                    label: Text(isPosting ? "Checking..." : "Post"),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF5548F5),
                       foregroundColor: Colors.white,

@@ -2,9 +2,9 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import '../pages/messages_page.dart';
 import '../pages/profile_page.dart';
 import '../utils/media_helpers.dart';
+import '../utils/messaging_gate.dart';
 import 'blurred_comment_text.dart';
 import 'post_card.dart' show formatPostTime;
 
@@ -193,13 +193,10 @@ class CommentTile extends StatelessWidget {
                   icon: const Icon(Icons.mail_outline, size: 18),
                   tooltip: "Message",
                   onPressed: () {
-                    Navigator.of(context, rootNavigator: true).push(
-                      MaterialPageRoute(
-                        builder: (_) => ChatPage(
-                          otherUserId: commentUserId,
-                          otherUserName: fullName,
-                        ),
-                      ),
+                    MessagingGate.openPrivateMessage(
+                      context: context,
+                      otherUserId: commentUserId,
+                      otherUserName: fullName,
                     );
                   },
                 ),

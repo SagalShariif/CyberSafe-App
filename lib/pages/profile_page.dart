@@ -3,14 +3,16 @@ import 'package:image_picker/image_picker.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../models/friend_relation_status.dart';
 import '../services/follow_service.dart';
+import '../services/friend_request_service.dart';
 import '../services/post_service.dart';
 import '../services/supabase_storage_service.dart';
 import '../utils/firestore_debug.dart';
 import '../utils/media_helpers.dart';
+import '../utils/messaging_gate.dart';
 import '../widgets/responsive_app_shell.dart';
 import '../widgets/profile_post_card.dart';
-import 'messages_page.dart';
 import 'user_list_page.dart';
 
 class ProfilePage extends StatefulWidget {
@@ -26,7 +28,61 @@ class _ProfilePageState extends State<ProfilePage> {
   bool isUploading = false;
   bool isUploadingCover = false;
   bool isFollowLoading = false;
+  bool isFriendActionLoading = false;
+  bool isOpeningMessage = false;
   final _storage = SupabaseStorageService.instance;
+
+  void _showFriendSnackBar(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _runFriendAction(Future<void> Function() action) async {
+    if (isFriendActionLoading) return;
+    setState(() => isFriendActionLoading = true);
+    try {
+      await action();
+    } catch (e) {
+      _showFriendSnackBar(
+        e is StateError ? e.message : 'Something went wrong. Please try again.',
+      );
+    } finally {
+      if (mounted) setState(() => isFriendActionLoading = false);
+    }
+  }
+
+  Future<void> _confirmCancelFriendRequest(String otherUserId) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Cancel Request'),
+        content: const Text('Cancel this friend request?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Cancel Request'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    final currentUserId = FirebaseAuth.instance.currentUser?.uid;
+    if (currentUserId == null) return;
+
+    await _runFriendAction(
+      () => FriendRequestService.cancelRequest(
+        currentUserId: currentUserId,
+        otherUserId: otherUserId,
+      ),
+    );
+  }
 
   Future<void> pickProfileImage() async {
     final user = FirebaseAuth.instance.currentUser;
@@ -394,53 +450,74 @@ class _ProfilePageState extends State<ProfilePage> {
                                 postSnapshot.data?.docs.length ?? 0;
 
                             return Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                _inlineStat(
-                                  context,
-                                  postCount.toString(),
-                                  "posts",
-                                ),
-                                const SizedBox(width: 28),
-                                _inlineStat(
-                                  context,
-                                  followersCount.toString(),
-                                  "followers",
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => UserListPage(
-                                          title: "Followers",
-                                          stream: FollowService.followersStream(
-                                            targetUserId,
-                                          ),
-                                          emptyMessage: "No followers yet",
-                                          errorLabel: 'Followers',
+                                Expanded(
+                                  child: SingleChildScrollView(
+                                    scrollDirection: Axis.horizontal,
+                                    child: Row(
+                                      children: [
+                                        _inlineStat(
+                                          context,
+                                          postCount.toString(),
+                                          "posts",
                                         ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                                const SizedBox(width: 28),
-                                _inlineStat(
-                                  context,
-                                  followingCount.toString(),
-                                  "following",
-                                  onTap: () {
-                                    Navigator.of(context).push(
-                                      MaterialPageRoute(
-                                        builder: (_) => UserListPage(
-                                          title: "Following",
-                                          stream: FollowService.followingStream(
-                                            targetUserId,
-                                          ),
-                                          emptyMessage:
-                                              "Not following anyone yet",
-                                          errorLabel: 'Following',
+                                        const SizedBox(width: 20),
+                                        _inlineStat(
+                                          context,
+                                          followersCount.toString(),
+                                          "followers",
+                                          onTap: () {
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute(
+                                                builder: (_) => UserListPage(
+                                                  title: "Followers",
+                                                  stream: FollowService
+                                                      .followersStream(
+                                                    targetUserId,
+                                                  ),
+                                                  emptyMessage:
+                                                      "No followers yet",
+                                                  errorLabel: 'Followers',
+                                                ),
+                                              ),
+                                            );
+                                          },
                                         ),
-                                      ),
-                                    );
-                                  },
+                                        const SizedBox(width: 20),
+                                        _inlineStat(
+                                          context,
+                                          followingCount.toString(),
+                                          "following",
+                                          onTap: () {
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute(
+                                                builder: (_) => UserListPage(
+                                                  title: "Following",
+                                                  stream: FollowService
+                                                      .followingStream(
+                                                    targetUserId,
+                                                  ),
+                                                  emptyMessage:
+                                                      "Not following anyone yet",
+                                                  errorLabel: 'Following',
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
+                                if (!isOwnProfile) ...[
+                                  const SizedBox(width: 8),
+                                  _buildFriendRelationActions(
+                                    context: context,
+                                    currentUserId: currentUserId,
+                                    targetUserId: targetUserId,
+                                  ),
+                                ],
                               ],
                             );
                           },
@@ -779,6 +856,163 @@ class _ProfilePageState extends State<ProfilePage> {
     );
   }
 
+  ButtonStyle _profileActionButtonStyle(
+    ColorScheme colorScheme, {
+    bool filled = false,
+  }) {
+    return OutlinedButton.styleFrom(
+      foregroundColor: colorScheme.onSurface,
+      backgroundColor: filled ? colorScheme.surfaceContainerHighest : null,
+      side: BorderSide(color: colorScheme.outlineVariant),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      minimumSize: const Size(0, 36),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+    );
+  }
+
+  Widget _buildFriendRelationActions({
+    required BuildContext context,
+    required String currentUserId,
+    required String targetUserId,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    return StreamBuilder<FriendRelationStatus>(
+      stream: FriendRequestService.relationStream(currentUserId, targetUserId),
+      builder: (context, relationSnap) {
+        if (!relationSnap.hasData) {
+          return const SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          );
+        }
+
+        final status = relationSnap.data!;
+        final loading = isFriendActionLoading;
+
+        if (status == FriendRelationStatus.blocked) {
+          return const SizedBox.shrink();
+        }
+
+        if (status == FriendRelationStatus.incomingPending) {
+          if (loading) {
+            return const SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            );
+          }
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextButton(
+                onPressed: () => _runFriendAction(
+                  () => FriendRequestService.acceptRequest(
+                    currentUserId: currentUserId,
+                    otherUserId: targetUserId,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: const Color(0xFF5548F5),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'Accept',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+              ),
+              TextButton(
+                onPressed: () => _runFriendAction(
+                  () => FriendRequestService.declineRequest(
+                    currentUserId: currentUserId,
+                    otherUserId: targetUserId,
+                  ),
+                ),
+                style: TextButton.styleFrom(
+                  foregroundColor: colorScheme.onSurfaceVariant,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'Decline',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+                ),
+              ),
+            ],
+          );
+        }
+
+        if (status == FriendRelationStatus.friends) {
+          return IconButton(
+            tooltip: 'Friends',
+            onPressed: null,
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              Icons.people,
+              color: colorScheme.primary,
+              size: 22,
+            ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          );
+        }
+
+        if (status == FriendRelationStatus.outgoingPending) {
+          return IconButton(
+            tooltip: 'Request Sent',
+            onPressed: loading
+                ? null
+                : () => _confirmCancelFriendRequest(targetUserId),
+            visualDensity: VisualDensity.compact,
+            icon: loading
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : Icon(
+                    Icons.schedule,
+                    color: colorScheme.primary,
+                    size: 22,
+                  ),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          );
+        }
+
+        return IconButton(
+          tooltip: 'Add Friend',
+          onPressed: loading
+              ? null
+              : () => _runFriendAction(
+                    () => FriendRequestService.sendRequest(
+                      senderId: currentUserId,
+                      receiverId: targetUserId,
+                    ),
+                  ),
+          visualDensity: VisualDensity.compact,
+          icon: loading
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : Icon(
+                  Icons.person_add,
+                  color: colorScheme.primary,
+                  size: 22,
+                ),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+        );
+      },
+    );
+  }
+
   Widget _buildOtherUserActions({
     required BuildContext context,
     required String currentUserId,
@@ -821,23 +1055,14 @@ class _ProfilePageState extends State<ProfilePage> {
                           );
                         }
                       } finally {
-                        if (mounted) setState(() => isFollowLoading = false);
+                        if (mounted) {
+                          setState(() => isFollowLoading = false);
+                        }
                       }
                     },
-              style: OutlinedButton.styleFrom(
-                foregroundColor: colorScheme.onSurface,
-                backgroundColor: isFollowing
-                    ? colorScheme.surfaceContainerHighest
-                    : null,
-                side: BorderSide(color: colorScheme.outlineVariant),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
+              style: _profileActionButtonStyle(
+                colorScheme,
+                filled: isFollowing,
               ),
               child: Text(
                 isFollowing ? "Following" : "Follow",
@@ -849,32 +1074,36 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
             const SizedBox(width: 8),
             OutlinedButton(
-              onPressed: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ChatPage(
-                      otherUserId: targetUserId,
-                      otherUserName: targetUserName,
+              onPressed: isOpeningMessage
+                  ? null
+                  : () async {
+                      setState(() => isOpeningMessage = true);
+                      try {
+                        await MessagingGate.openPrivateMessage(
+                          context: context,
+                          otherUserId: targetUserId,
+                          otherUserName: targetUserName,
+                        );
+                      } finally {
+                        if (mounted) {
+                          setState(() => isOpeningMessage = false);
+                        }
+                      }
+                    },
+              style: _profileActionButtonStyle(colorScheme),
+              child: isOpeningMessage
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text(
+                      "Message",
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 14,
+                      ),
                     ),
-                  ),
-                );
-              },
-              style: OutlinedButton.styleFrom(
-                foregroundColor: colorScheme.onSurface,
-                side: BorderSide(color: colorScheme.outlineVariant),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                minimumSize: const Size(0, 36),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8),
-                ),
-              ),
-              child: const Text(
-                "Message",
-                style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
-              ),
             ),
           ],
         );

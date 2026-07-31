@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import '../widgets/bullying_rewrite_sheet.dart';
 import '../widgets/responsive_app_shell.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import '../services/bullying_service.dart';
 import '../services/media_moderation_service.dart';
 import '../services/post_service.dart';
+import '../services/somali_language_service.dart';
 import '../services/supabase_storage_service.dart';
 
 class CreatePostPage extends StatefulWidget {
@@ -15,6 +18,7 @@ class CreatePostPage extends StatefulWidget {
 
 class _CreatePostPageState extends State<CreatePostPage> {
   final textController = TextEditingController();
+  final textFocusNode = FocusNode();
   final postService = PostService();
 
   String? selectedFileName;
@@ -55,6 +59,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
   }
 
   Future<void> submitPost() async {
+    if (isPosting) return;
+
     final text = textController.text.trim();
     final user = FirebaseAuth.instance.currentUser;
 
@@ -81,15 +87,108 @@ class _CreatePostPageState extends State<CreatePostPage> {
             selectedImageFile != null || selectedVideoFile != null;
       });
 
-      final selectedFile = selectedImageFile ?? selectedVideoFile;
+      // Strict Somali gate for any non-empty caption/text before publishing.
+      if (text.isNotEmpty) {
+        final language = await SomaliLanguageService.validate(text);
+        if (!mounted) return;
+
+        if (language['aiUnavailable'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("Text check unavailable. Please try again."),
+            ),
+          );
+          return;
+        }
+
+        if (language['is_somali'] != true) {
+          final editText = await showSomaliLanguageWarning(context);
+          if (!mounted) return;
+          if (editText == true) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) textFocusNode.requestFocus();
+            });
+          } else {
+            textController.clear();
+            textFocusNode.unfocus();
+          }
+          return;
+        }
+      }
+
+      // Text-only posts: moderate caption before any Firestore write.
+      // Image/video (+ caption) keep their existing behaviour unchanged.
+      final isTextOnly =
+          selectedImageFile == null && selectedVideoFile == null && text.isNotEmpty;
+      if (isTextOnly) {
+        final result = await BullyingService.predict(text);
+        if (!mounted) return;
+
+        if (result['aiUnavailable'] == true) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text("Text check unavailable. Please try again."),
+            ),
+          );
+          return;
+        }
+
+        if (result['is_bullying'] == true) {
+          final editPost = await showTextPostBullyingWarning(context);
+          if (!mounted) return;
+          if (editPost == true) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) textFocusNode.requestFocus();
+            });
+          } else {
+            textController.clear();
+            textFocusNode.unfocus();
+          }
+          return;
+        }
+      }
+
+      // Upload target: original by default; swapped to beep-censored copy only
+      // after the user confirms "Post anyway" on a flagged video.
+      XFile? fileToUpload = selectedImageFile ?? selectedVideoFile;
+      String? uploadFileName = selectedFileName;
 
       // Pre-upload video bullying check via local ASR (PostService unchanged).
       if (selectedVideoFile != null) {
+        Map<String, dynamic>? moderation;
         try {
-          final moderation = await MediaModerationService.moderateVideo(
+          moderation = await MediaModerationService.moderateVideo(
             filePath: selectedVideoFile!.path,
           );
-          if (moderation['is_bullying'] == true) {
+        } catch (e) {
+          debugPrint('Video moderation unavailable, posting anyway: $e');
+        }
+
+        if (moderation != null) {
+          if (moderation['no_audio_track'] == true) {
+            if (!mounted) return;
+            final proceed = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                content: const Text(
+                  'Muuqaalkani cod ma laha. Ma rabtaa inaad sidaas kuso dhigto?',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Post'),
+                  ),
+                ],
+              ),
+            );
+            if (proceed != true) {
+              return;
+            }
+          } else if (moderation['is_bullying'] == true) {
             if (!mounted) return;
             final warning = (moderation['warning'] as Map?) ?? {};
             final transcript = (moderation['transcript'] ?? '').toString();
@@ -121,22 +220,55 @@ class _CreatePostPageState extends State<CreatePostPage> {
             if (proceed != true) {
               return;
             }
+
+            // Post anyway → upload the server beep-censored copy, never the original.
+            final censoredUrl =
+                MediaModerationService.censoredDownloadUrl(moderation);
+            if (censoredUrl == null || censoredUrl.isEmpty) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Beep-censored video was not available. Post cancelled to avoid uploading the original.',
+                  ),
+                ),
+              );
+              return;
+            }
+            try {
+              final censoredPath =
+                  await MediaModerationService.downloadCensoredFile(
+                    censoredUrl,
+                  );
+              final censoredFile = XFile(censoredPath);
+              fileToUpload = censoredFile;
+              uploadFileName = censoredFile.name;
+              debugPrint(
+                'create_post: uploading beep-censored video $censoredPath',
+              );
+            } catch (e) {
+              if (!mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Failed to download censored video: $e'),
+                ),
+              );
+              return;
+            }
           }
-        } catch (e) {
-          debugPrint('Video moderation unavailable, posting anyway: $e');
         }
       }
 
-      debugPrint("create_post: selectedFileName=$selectedFileName");
+      debugPrint("create_post: selectedFileName=$uploadFileName");
       debugPrint("create_post: selectedFileType=$selectedFileType");
-      if (selectedFile != null) {
+      if (fileToUpload != null) {
         debugPrint("create_post: starting Supabase Storage upload");
       }
 
       await postService.createPost(
         text,
-        mediaFile: selectedFile,
-        fileName: selectedFileName,
+        mediaFile: fileToUpload,
+        fileName: uploadFileName,
         fileType: selectedFileType,
         onUploadProgress: (progress) {
           debugPrint(
@@ -189,6 +321,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
 
   @override
   void dispose() {
+    textFocusNode.dispose();
     textController.dispose();
     super.dispose();
   }
@@ -322,6 +455,7 @@ class _CreatePostPageState extends State<CreatePostPage> {
                     const SizedBox(height: 28),
                     TextField(
                       controller: textController,
+                      focusNode: textFocusNode,
                       maxLines: 5,
                       enabled: !isPosting,
                       decoration: InputDecoration(
@@ -387,11 +521,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
                           ),
                         ),
                         onPressed: isPosting ? null : submitPost,
-                        child: isUploadingFile
-                            ? const Row(
+                        child: isPosting
+                            ? Row(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  SizedBox(
+                                  const SizedBox(
                                     width: 20,
                                     height: 20,
                                     child: CircularProgressIndicator(
@@ -399,10 +533,12 @@ class _CreatePostPageState extends State<CreatePostPage> {
                                       color: Colors.white,
                                     ),
                                   ),
-                                  SizedBox(width: 12),
+                                  const SizedBox(width: 12),
                                   Text(
-                                    "Uploading file...",
-                                    style: TextStyle(
+                                    isUploadingFile
+                                        ? "Uploading file..."
+                                        : "Checking...",
+                                    style: const TextStyle(
                                       color: Colors.white,
                                       fontSize: 17,
                                       fontWeight: FontWeight.bold,

@@ -8,6 +8,7 @@ import '../utils/firestore_debug.dart';
 import '../utils/local_file_helper.dart';
 
 import 'bullying_service.dart';
+import 'friend_request_service.dart';
 import 'supabase_storage_service.dart';
 
 class ChatService {
@@ -15,6 +16,22 @@ class ChatService {
     final sorted = [userA, userB]..sort();
 
     return "${sorted[0]}_${sorted[1]}";
+  }
+
+  /// Requires an accepted friendship before creating or sending messages.
+  static Future<void> _requireFriendship(
+    String userIdA,
+    String userIdB,
+  ) async {
+    final friends = await FriendRequestService.checkFriendshipOrThrow(
+      userIdA,
+      userIdB,
+    );
+    if (!friends) {
+      throw StateError(
+        'You must be friends before you can message this user.',
+      );
+    }
   }
 
   static final CollectionReference<Map<String, dynamic>> _conversations =
@@ -99,45 +116,59 @@ class ChatService {
     final stopwatch = Stopwatch()..start();
 
     final id = conversationId(currentUserId, otherUserId);
-
+    final friendshipId = FriendRequestService.pairId(currentUserId, otherUserId);
     final path = 'conversations/$id';
+    final friendshipPath = 'friendships/$friendshipId';
 
     debugPrint(
       'ChatService.getOrCreateConversation: currentUserId=$currentUserId, '
-      'otherUserId=$otherUserId, conversationId=$id, path=$path',
+      'otherUserId=$otherUserId, conversationId=$id, path=$path, '
+      'friendshipId=$friendshipId, friendshipPath=$friendshipPath',
     );
 
     final ref = _conversations.doc(id);
 
     try {
-      final snap = await ref.get();
+      // Confirm friendship first (fail closed). Do NOT get() a possibly
+      // nonexistent conversation — that read is denied when resource is null.
+      final friendshipSnap =
+          await FriendRequestService.friendshipRef(currentUserId, otherUserId)
+              .get();
+      debugPrint(
+        'ChatService.getOrCreateConversation: friendshipExists=${friendshipSnap.exists} '
+        'friendshipPath=$friendshipPath',
+      );
+      if (!friendshipSnap.exists) {
+        throw StateError(
+          'You must be friends before you can message this user.',
+        );
+      }
 
-      if (!snap.exists) {
-        await ref.set({
-          "participantIds": [currentUserId, otherUserId],
-
-          "participantNames": {
+      // Create shell if missing, or refresh participant fields if present.
+      // Merge ONLY identity fields so lastMessage / lastMessageAt / unreadCounts
+      // on existing conversations are never overwritten.
+      debugPrint(
+        'ChatService.getOrCreateConversation: operation=conversations.set(merge) '
+        'path=$path',
+      );
+      await ref.set(
+        {
+          'participantIds': [currentUserId, otherUserId],
+          'participantNames': {
             currentUserId: currentUserName,
-
             otherUserId: otherUserName,
           },
+        },
+        SetOptions(merge: true),
+      );
 
-          "lastMessage": "",
-
-          "lastMessageSenderId": "",
-
-          "lastMessageAt": FieldValue.serverTimestamp(),
-
-          "unreadCounts": {currentUserId: 0, otherUserId: 0},
-        });
-
-        debugPrint('ChatService.getOrCreateConversation: created $path');
-      } else {
-        debugPrint('ChatService.getOrCreateConversation: found existing $path');
-      }
+      debugPrint(
+        'ChatService.getOrCreateConversation: ensured conversation $path',
+      );
     } catch (e, st) {
       debugPrint(
-        'ChatService.getOrCreateConversation ERROR path=$path error=$e',
+        'ChatService.getOrCreateConversation ERROR path=$path '
+        'friendshipPath=$friendshipPath error=$e',
       );
 
       debugPrint('$st');
@@ -174,6 +205,8 @@ class ChatService {
 
       return '';
     }
+
+    await _requireFriendship(senderId, receiverId);
 
     final stopwatch = Stopwatch()..start();
 
@@ -268,6 +301,8 @@ class ChatService {
       debugPrint('ChatService.sendVoiceMessage: rejected zero-duration audio');
       return '';
     }
+
+    await _requireFriendship(senderId, receiverId);
 
     final stopwatch = Stopwatch()..start();
     final db = FirebaseFirestore.instance;

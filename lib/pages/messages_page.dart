@@ -8,6 +8,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../models/conversation_model.dart';
 import '../models/message_model.dart';
 import '../services/chat_service.dart';
+import '../services/friend_request_service.dart';
 import '../services/user_service.dart';
 import '../services/bullying_service.dart';
 import '../services/media_moderation_service.dart';
@@ -68,15 +69,99 @@ class _PendingMessage {
 }
 
 class _SelectedConversation {
-  final String chatId;
+  final String? chatId;
   final String otherUserId;
   final String otherUserName;
 
   const _SelectedConversation({
-    required this.chatId,
+    this.chatId,
     required this.otherUserId,
     required this.otherUserName,
   });
+}
+
+class _MessageListEntry {
+  final String otherUserId;
+  final String displayName;
+  final String? chatId;
+  final String lastMessagePreview;
+  final DateTime? lastMessageAt;
+  final int unreadCount;
+  final bool hasConversation;
+
+  const _MessageListEntry({
+    required this.otherUserId,
+    required this.displayName,
+    required this.chatId,
+    required this.lastMessagePreview,
+    required this.lastMessageAt,
+    required this.unreadCount,
+    required this.hasConversation,
+  });
+}
+
+List<_MessageListEntry> _mergeMessageContacts({
+  required String currentUserId,
+  required List<QueryDocumentSnapshot<Map<String, dynamic>>> conversations,
+  required List<QueryDocumentSnapshot<Map<String, dynamic>>> friendships,
+}) {
+  final byUid = <String, _MessageListEntry>{};
+
+  for (final doc in conversations) {
+    final conversation = ConversationModel.fromFirestore(doc);
+    final otherUserId = conversation.otherParticipantId(currentUserId);
+    if (otherUserId.isEmpty) continue;
+
+    byUid[otherUserId] = _MessageListEntry(
+      otherUserId: otherUserId,
+      displayName: conversation.participantNames[otherUserId] ?? 'User',
+      chatId: doc.id,
+      lastMessagePreview: conversation.lastMessage,
+      lastMessageAt: conversation.lastMessageAt,
+      unreadCount: conversation.unreadFor(currentUserId),
+      hasConversation: true,
+    );
+  }
+
+  for (final doc in friendships) {
+    final data = doc.data();
+    final userIds = (data['userIds'] as List<dynamic>? ?? [])
+        .map((e) => e.toString())
+        .where((id) => id.isNotEmpty)
+        .toList();
+    final otherUserId = userIds.firstWhere(
+      (id) => id != currentUserId,
+      orElse: () => '',
+    );
+    if (otherUserId.isEmpty) continue;
+    if (byUid.containsKey(otherUserId)) continue;
+
+    byUid[otherUserId] = _MessageListEntry(
+      otherUserId: otherUserId,
+      displayName: 'User',
+      chatId: null,
+      lastMessagePreview: '',
+      lastMessageAt: null,
+      unreadCount: 0,
+      hasConversation: false,
+    );
+  }
+
+  final withConversations = byUid.values
+      .where((e) => e.hasConversation)
+      .toList()
+    ..sort((a, b) {
+      final aTime = a.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bTime = b.lastMessageAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return bTime.compareTo(aTime);
+    });
+
+  final friendsOnly = byUid.values.where((e) => !e.hasConversation).toList()
+    ..sort(
+      (a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()),
+    );
+
+  return [...withConversations, ...friendsOnly];
 }
 
 class MessagesPage extends StatefulWidget {
@@ -88,6 +173,7 @@ class MessagesPage extends StatefulWidget {
 
 class _MessagesPageState extends State<MessagesPage> {
   Stream<QuerySnapshot<Map<String, dynamic>>>? _conversationsStream;
+  Stream<QuerySnapshot<Map<String, dynamic>>>? _friendshipsStream;
   Timer? _loadingTimer;
   bool _timedOut = false;
   String _searchQuery = '';
@@ -117,6 +203,7 @@ class _MessagesPageState extends State<MessagesPage> {
     _loadingTimer?.cancel();
     setState(() {
       _conversationsStream = ChatService.conversationsStream(user.uid);
+      _friendshipsStream = FriendRequestService.friendshipsStream(user.uid);
       _timedOut = false;
     });
 
@@ -142,7 +229,7 @@ class _MessagesPageState extends State<MessagesPage> {
   }
 
   void _selectConversation({
-    required String chatId,
+    String? chatId,
     required String otherUserId,
     required String otherUserName,
   }) {
@@ -156,7 +243,7 @@ class _MessagesPageState extends State<MessagesPage> {
   }
 
   void _openMobileChat({
-    required String chatId,
+    String? chatId,
     required String otherUserId,
     required String otherUserName,
   }) {
@@ -200,11 +287,12 @@ class _MessagesPageState extends State<MessagesPage> {
                 SizedBox(
                   width: 360,
                   child: _ConversationsPanel(
-                    stream: _conversationsStream,
+                    conversationsStream: _conversationsStream,
+                    friendshipsStream: _friendshipsStream,
                     timedOut: _timedOut,
                     currentUserId: user.uid,
                     searchQuery: _searchQuery,
-                    selectedChatId: _selectedConversation?.chatId,
+                    selectedOtherUserId: _selectedConversation?.otherUserId,
                     onSearchChanged: (value) =>
                         setState(() => _searchQuery = value),
                     onRetry: _reloadConversations,
@@ -217,7 +305,7 @@ class _MessagesPageState extends State<MessagesPage> {
                   child: _selectedConversation == null
                       ? const _EmptyChatPlaceholder()
                       : ChatPanel(
-                          key: ValueKey(_selectedConversation!.chatId),
+                          key: ValueKey(_selectedConversation!.otherUserId),
                           chatId: _selectedConversation!.chatId,
                           otherUserId: _selectedConversation!.otherUserId,
                           otherUserName: _selectedConversation!.otherUserName,
@@ -234,17 +322,18 @@ class _MessagesPageState extends State<MessagesPage> {
           title: 'Messages',
           backgroundColor: const Color(0xFFFAFAFA),
           child: _ConversationsPanel(
-            stream: _conversationsStream,
+            conversationsStream: _conversationsStream,
+            friendshipsStream: _friendshipsStream,
             timedOut: _timedOut,
             currentUserId: user.uid,
             searchQuery: _searchQuery,
-            selectedChatId: null,
+            selectedOtherUserId: null,
             onSearchChanged: (value) => setState(() => _searchQuery = value),
             onRetry: _reloadConversations,
             onDataReceived: _onConversationsDataReceived,
             onSelect:
                 ({
-                  required chatId,
+                  chatId,
                   required otherUserId,
                   required otherUserName,
                 }) {
@@ -262,27 +351,29 @@ class _MessagesPageState extends State<MessagesPage> {
 }
 
 class _ConversationsPanel extends StatelessWidget {
-  final Stream<QuerySnapshot<Map<String, dynamic>>>? stream;
+  final Stream<QuerySnapshot<Map<String, dynamic>>>? conversationsStream;
+  final Stream<QuerySnapshot<Map<String, dynamic>>>? friendshipsStream;
   final bool timedOut;
   final String currentUserId;
   final String searchQuery;
-  final String? selectedChatId;
+  final String? selectedOtherUserId;
   final ValueChanged<String> onSearchChanged;
   final VoidCallback onRetry;
   final VoidCallback onDataReceived;
   final void Function({
-    required String chatId,
+    String? chatId,
     required String otherUserId,
     required String otherUserName,
   })
   onSelect;
 
   const _ConversationsPanel({
-    required this.stream,
+    required this.conversationsStream,
+    required this.friendshipsStream,
     required this.timedOut,
     required this.currentUserId,
     required this.searchQuery,
-    required this.selectedChatId,
+    required this.selectedOtherUserId,
     required this.onSearchChanged,
     required this.onRetry,
     required this.onDataReceived,
@@ -346,137 +437,160 @@ class _ConversationsPanel extends StatelessWidget {
           ),
           Divider(height: 1, color: theme.dividerColor),
           Expanded(
-            child: stream == null
+            child: conversationsStream == null || friendshipsStream == null
                 ? const Center(
                     child: CircularProgressIndicator(color: _primaryPurple),
                   )
                 : StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: stream,
-                    builder: (context, snapshot) {
-                      debugPrint(
-                        'Messages StreamBuilder: connectionState=${snapshot.connectionState}',
-                      );
-                      if (snapshot.hasData ||
-                          (snapshot.connectionState == ConnectionState.active &&
-                              snapshot.data != null)) {
-                        debugPrint(
-                          'Messages StreamBuilder: data count=${snapshot.data?.docs.length ?? 0}',
-                        );
-                        onDataReceived();
-                      }
-
-                      if (snapshot.hasError) {
-                        final error = snapshot.error!;
-                        if (error is FirebaseException) {
+                    stream: conversationsStream,
+                    builder: (context, convSnap) {
+                      return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                        stream: friendshipsStream,
+                        builder: (context, friendSnap) {
                           debugPrint(
-                            'Conversations FirebaseException: code=${error.code}, '
-                            'message=${error.message}',
+                            'Messages StreamBuilder: conv=${convSnap.connectionState} '
+                            'friends=${friendSnap.connectionState}',
                           );
-                        } else {
-                          debugPrint('Conversations error: $error');
-                        }
-                        debugPrintStack(stackTrace: snapshot.stackTrace);
-                        return _MessagesStatusView(
-                          icon: Icons.error_outline,
-                          message: formatConversationsErrorForUi(error),
-                          showRetry: true,
-                          onRetry: onRetry,
-                        );
-                      }
 
-                      final waitingForFirstSnapshot =
-                          snapshot.connectionState == ConnectionState.waiting &&
-                          !snapshot.hasData;
+                          if ((convSnap.hasData ||
+                                  (convSnap.connectionState ==
+                                          ConnectionState.active &&
+                                      convSnap.data != null)) &&
+                              (friendSnap.hasData ||
+                                  (friendSnap.connectionState ==
+                                          ConnectionState.active &&
+                                      friendSnap.data != null))) {
+                            onDataReceived();
+                          }
 
-                      if (waitingForFirstSnapshot && timedOut) {
-                        return _MessagesStatusView(
-                          icon: Icons.hourglass_empty,
-                          message:
-                              'Loading conversations is taking longer than expected. Please try again.',
-                          showRetry: true,
-                          onRetry: onRetry,
-                        );
-                      }
+                          if (convSnap.hasError) {
+                            final error = convSnap.error!;
+                            debugPrint('Conversations error: $error');
+                            debugPrintStack(stackTrace: convSnap.stackTrace);
+                            return _MessagesStatusView(
+                              icon: Icons.error_outline,
+                              message: formatConversationsErrorForUi(error),
+                              showRetry: true,
+                              onRetry: onRetry,
+                            );
+                          }
 
-                      if (waitingForFirstSnapshot) {
-                        return const Center(
-                          child: CircularProgressIndicator(
-                            color: _primaryPurple,
-                          ),
-                        );
-                      }
+                          if (friendSnap.hasError) {
+                            final error = friendSnap.error!;
+                            debugPrint('Friendships list error: $error');
+                            return _MessagesStatusView(
+                              icon: Icons.error_outline,
+                              message: formatFirestoreErrorForUi(error),
+                              showRetry: true,
+                              onRetry: onRetry,
+                            );
+                          }
 
-                      final allDocs = snapshot.data?.docs ?? [];
-                      final docs = _filterDocs(allDocs);
+                          final waitingForFirstSnapshot =
+                              (convSnap.connectionState ==
+                                      ConnectionState.waiting &&
+                                  !convSnap.hasData) ||
+                              (friendSnap.connectionState ==
+                                      ConnectionState.waiting &&
+                                  !friendSnap.hasData);
 
-                      if (docs.isEmpty) {
-                        return _MessagesStatusView(
-                          icon: Icons.chat_bubble_outline,
-                          message: searchQuery.trim().isEmpty
-                              ? 'No conversations yet'
-                              : 'No conversations match your search',
-                        );
-                      }
+                          if (waitingForFirstSnapshot && timedOut) {
+                            return _MessagesStatusView(
+                              icon: Icons.hourglass_empty,
+                              message:
+                                  'Loading conversations is taking longer than expected. Please try again.',
+                              showRetry: true,
+                              onRetry: onRetry,
+                            );
+                          }
 
-                      return ListView.separated(
-                        itemCount: docs.length,
-                        separatorBuilder: (_, __) => const Divider(
-                          height: 1,
-                          indent: 72,
-                          color: Color(0xFFF1F5F9),
-                        ),
-                        itemBuilder: (context, index) {
-                          final doc = docs[index];
-                          final conversation = ConversationModel.fromFirestore(
-                            doc,
+                          if (waitingForFirstSnapshot) {
+                            return const Center(
+                              child: CircularProgressIndicator(
+                                color: _primaryPurple,
+                              ),
+                            );
+                          }
+
+                          final entries = _filterEntries(
+                            _mergeMessageContacts(
+                              currentUserId: currentUserId,
+                              conversations: convSnap.data?.docs ?? [],
+                              friendships: friendSnap.data?.docs ?? [],
+                            ),
                           );
-                          final otherUserId = conversation.otherParticipantId(
-                            currentUserId,
-                          );
-                          final otherName =
-                              conversation.participantNames[otherUserId] ??
-                              'User';
 
-                          return StreamBuilder<
-                            DocumentSnapshot<Map<String, dynamic>>
-                          >(
-                            stream: UserService.userStream(otherUserId),
-                            builder: (context, userSnap) {
-                              final userData = userSnap.data?.data();
-                              final avatarImage = profileImageProvider(
-                                profileImageUrl: userData?["profileImageUrl"]
-                                    ?.toString(),
-                                profileImageBase64:
-                                    userData?["profileImageBase64"]?.toString(),
-                              );
+                          if (entries.isEmpty) {
+                            return _MessagesStatusView(
+                              icon: Icons.chat_bubble_outline,
+                              message: searchQuery.trim().isEmpty
+                                  ? 'No conversations yet'
+                                  : 'No conversations match your search',
+                            );
+                          }
 
-                              return ConversationTile(
-                                displayName: otherName,
-                                lastMessagePreview: conversation.lastMessage,
-                                timeLabel: formatConversationTime(
-                                  conversation.lastMessageAt,
+                          return ListView.separated(
+                            itemCount: entries.length,
+                            separatorBuilder: (_, __) => const Divider(
+                              height: 1,
+                              indent: 72,
+                              color: Color(0xFFF1F5F9),
+                            ),
+                            itemBuilder: (context, index) {
+                              final entry = entries[index];
+
+                              return StreamBuilder<
+                                DocumentSnapshot<Map<String, dynamic>>
+                              >(
+                                stream: UserService.userStream(
+                                  entry.otherUserId,
                                 ),
-                                unreadCount: conversation.unreadFor(
-                                  currentUserId,
-                                ),
-                                isSelected: selectedChatId == doc.id,
-                                avatarImage: avatarImage,
-                                onProfileTap: otherUserId.isNotEmpty
-                                    ? () {
-                                        Navigator.of(context).push(
-                                          MaterialPageRoute(
-                                            builder: (_) => ProfilePage(
-                                              userId: otherUserId,
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    : null,
-                                onTap: () => onSelect(
-                                  chatId: doc.id,
-                                  otherUserId: otherUserId,
-                                  otherUserName: otherName,
-                                ),
+                                builder: (context, userSnap) {
+                                  final userData = userSnap.data?.data();
+                                  final liveName =
+                                      userData?['fullName']?.toString().trim();
+                                  final displayName =
+                                      (liveName != null && liveName.isNotEmpty)
+                                      ? liveName
+                                      : entry.displayName;
+                                  final avatarImage = profileImageProvider(
+                                    profileImageUrl: userData?["profileImageUrl"]
+                                        ?.toString(),
+                                    profileImageBase64:
+                                        userData?["profileImageBase64"]
+                                            ?.toString(),
+                                  );
+
+                                  return ConversationTile(
+                                    displayName: displayName,
+                                    lastMessagePreview:
+                                        entry.lastMessagePreview,
+                                    timeLabel: formatConversationTime(
+                                      entry.lastMessageAt,
+                                    ),
+                                    unreadCount: entry.unreadCount,
+                                    isSelected:
+                                        selectedOtherUserId ==
+                                        entry.otherUserId,
+                                    avatarImage: avatarImage,
+                                    onProfileTap: entry.otherUserId.isNotEmpty
+                                        ? () {
+                                            Navigator.of(context).push(
+                                              MaterialPageRoute(
+                                                builder: (_) => ProfilePage(
+                                                  userId: entry.otherUserId,
+                                                ),
+                                              ),
+                                            );
+                                          }
+                                        : null,
+                                    onTap: () => onSelect(
+                                      chatId: entry.chatId,
+                                      otherUserId: entry.otherUserId,
+                                      otherUserName: displayName,
+                                    ),
+                                  );
+                                },
                               );
                             },
                           );
@@ -490,18 +604,13 @@ class _ConversationsPanel extends StatelessWidget {
     );
   }
 
-  List<QueryDocumentSnapshot<Map<String, dynamic>>> _filterDocs(
-    List<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
-  ) {
-    if (searchQuery.trim().isEmpty) return docs;
+  List<_MessageListEntry> _filterEntries(List<_MessageListEntry> entries) {
+    if (searchQuery.trim().isEmpty) return entries;
     final query = searchQuery.trim().toLowerCase();
-    return docs.where((doc) {
-      final conversation = ConversationModel.fromFirestore(doc);
-      final otherUserId = conversation.otherParticipantId(currentUserId);
-      final otherName =
-          conversation.participantNames[otherUserId]?.toLowerCase() ?? '';
-      final preview = conversation.lastMessage.toLowerCase();
-      return otherName.contains(query) || preview.contains(query);
+    return entries.where((entry) {
+      final name = entry.displayName.toLowerCase();
+      final preview = entry.lastMessagePreview.toLowerCase();
+      return name.contains(query) || preview.contains(query);
     }).toList();
   }
 }
@@ -647,20 +756,62 @@ class _ChatPanelState extends State<ChatPanel> {
   final List<_PendingMessage> _pendingMessages = [];
   bool _isVoiceRecording = false;
   bool _isSendingVoice = false;
+  bool? _areFriends;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _friendshipSub;
+  bool _ensureChatInFlight = false;
 
   @override
   void initState() {
     super.initState();
     _chatId = widget.chatId;
-    _ensureChat();
+    _listenFriendship();
     _loadSenderName();
   }
 
   @override
   void dispose() {
+    _friendshipSub?.cancel();
     _controller.dispose();
     _scrollController.dispose();
     super.dispose();
+  }
+
+  void _listenFriendship() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null ||
+        widget.otherUserId.isEmpty ||
+        user.uid == widget.otherUserId) {
+      _areFriends = false;
+      return;
+    }
+
+    _friendshipSub?.cancel();
+    _friendshipSub = FriendRequestService.friendshipStream(
+      user.uid,
+      widget.otherUserId,
+    ).listen(
+      (snap) {
+        if (!mounted) return;
+        final friends = snap.exists;
+        setState(() => _areFriends = friends);
+        if (friends) {
+          unawaited(_ensureChat());
+        }
+      },
+      onError: (Object error) {
+        debugPrint('ChatPanel friendship listener error: $error');
+        if (!mounted) return;
+        // Fail closed: do not assume users are friends.
+        setState(() => _areFriends = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not verify friendship. Please try again.',
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _loadSenderName() async {
@@ -671,7 +822,8 @@ class _ChatPanelState extends State<ChatPanel> {
 
   Future<void> _ensureChat() async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _chatId != null) return;
+    if (user == null || _chatId != null || _ensureChatInFlight) return;
+    if (_areFriends != true) return;
 
     if (user.uid == widget.otherUserId) {
       if (mounted) {
@@ -680,6 +832,7 @@ class _ChatPanelState extends State<ChatPanel> {
       return;
     }
 
+    _ensureChatInFlight = true;
     try {
       final currentName =
           _cachedSenderName ?? await UserService.getDisplayName(user.uid);
@@ -693,10 +846,16 @@ class _ChatPanelState extends State<ChatPanel> {
       );
 
       if (mounted) setState(() => _chatId = id);
+    } on StateError catch (e) {
+      if (mounted) {
+        setState(() => _initError = e.message);
+      }
     } catch (e) {
       if (mounted) {
         setState(() => _initError = formatFirestoreErrorForUi(e));
       }
+    } finally {
+      _ensureChatInFlight = false;
     }
   }
 
@@ -719,6 +878,19 @@ class _ChatPanelState extends State<ChatPanel> {
     final text = (retryText ?? _controller.text).trim();
     final user = FirebaseAuth.instance.currentUser;
     if (text.isEmpty || user == null || _chatId == null || _isSending) return;
+
+    if (_areFriends != true) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'You must be friends before you can message this user.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
 
     if (!skipBullyingCheck && retryTempId == null) {
       setState(() => _isSending = true);
@@ -816,6 +988,19 @@ class _ChatPanelState extends State<ChatPanel> {
           ),
         );
       }
+    } on StateError catch (e) {
+      if (!mounted) return;
+      setState(() {
+        final index = _pendingMessages.indexWhere((m) => m.tempId == tempId);
+        if (index >= 0) {
+          _pendingMessages[index] = _pendingMessages[index].copyWith(
+            failed: true,
+          );
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
     } on FirebaseException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -843,13 +1028,16 @@ class _ChatPanelState extends State<ChatPanel> {
           );
         }
       });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Failed to send: $e')),
+      );
     } finally {
       if (mounted) setState(() => _isSending = false);
     }
   }
 
   Future<void> _startVoiceRecording() async {
-    if (_isSendingVoice || _isVoiceRecording) return;
+    if (_isSendingVoice || _isVoiceRecording || _areFriends != true) return;
 
     final status = await Permission.microphone.request();
     if (!mounted) return;
@@ -876,6 +1064,20 @@ class _ChatPanelState extends State<ChatPanel> {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null || _chatId == null) {
       _cancelVoiceRecording();
+      return;
+    }
+
+    if (_areFriends != true) {
+      _cancelVoiceRecording();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'You must be friends before you can message this user.',
+            ),
+          ),
+        );
+      }
       return;
     }
 
@@ -942,7 +1144,7 @@ class _ChatPanelState extends State<ChatPanel> {
 
         if (hasCensored) {
           audioPathToSend =
-              await MediaModerationService.downloadCensoredFile(censoredUrl!);
+              await MediaModerationService.downloadCensoredFile(censoredUrl);
           // Original recording is not sent; clean it up locally.
           if (audioPathToSend != filePath) {
             await deleteLocalFile(filePath);
@@ -958,6 +1160,11 @@ class _ChatPanelState extends State<ChatPanel> {
         durationMs: duration.inMilliseconds,
       );
       _scrollToBottom();
+    } on StateError catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
     } on FirebaseException catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1027,6 +1234,62 @@ class _ChatPanelState extends State<ChatPanel> {
     return items;
   }
 
+  Widget _buildComposer() {
+    if (_areFriends == false) {
+      return Container(
+        width: double.infinity,
+        color: Theme.of(context).colorScheme.surface,
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 18),
+        child: SafeArea(
+          top: false,
+          child: Text(
+            'Become friends to continue this conversation.',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (_areFriends == null) {
+      return const SizedBox(
+        height: 64,
+        child: Center(
+          child: SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: _primaryPurple,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return _ChatInputBar(
+      controller: _controller,
+      isSending: _isSending,
+      isSendingVoice: _isSendingVoice,
+      isVoiceRecording: _isVoiceRecording,
+      onSend: _sendMessage,
+      onStartVoiceRecording: _startVoiceRecording,
+      onCancelVoiceRecording: _cancelVoiceRecording,
+      onSendVoiceMessage: _sendVoiceMessage,
+      onVoiceRecordingError: (message) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+        _cancelVoiceRecording();
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
@@ -1050,7 +1313,30 @@ class _ChatPanelState extends State<ChatPanel> {
       );
     }
 
+    // Existing chat: show history even while friendship status loads / if locked.
+    // New chat (no chatId): wait until friendship is confirmed before creating.
     if (_chatId == null) {
+      if (_areFriends == false) {
+        return Column(
+          children: [
+            _ChatHeader(
+              otherUserId: widget.otherUserId,
+              otherUserName: widget.otherUserName,
+              embedded: widget.embedded,
+              onBack: widget.onBack,
+            ),
+            const Expanded(
+              child: _MessagesStatusView(
+                icon: Icons.lock_outline,
+                message:
+                    'You must be friends before you can message this user.',
+              ),
+            ),
+            _buildComposer(),
+          ],
+        );
+      }
+
       return Column(
         children: [
           _ChatHeader(
@@ -1178,23 +1464,7 @@ class _ChatPanelState extends State<ChatPanel> {
             },
           ),
         ),
-        _ChatInputBar(
-          controller: _controller,
-          isSending: _isSending,
-          isSendingVoice: _isSendingVoice,
-          isVoiceRecording: _isVoiceRecording,
-          onSend: _sendMessage,
-          onStartVoiceRecording: _startVoiceRecording,
-          onCancelVoiceRecording: _cancelVoiceRecording,
-          onSendVoiceMessage: _sendVoiceMessage,
-          onVoiceRecordingError: (message) {
-            if (!mounted) return;
-            ScaffoldMessenger.of(
-              context,
-            ).showSnackBar(SnackBar(content: Text(message)));
-            _cancelVoiceRecording();
-          },
-        ),
+        _buildComposer(),
       ],
     );
   }

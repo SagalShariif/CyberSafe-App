@@ -11,7 +11,7 @@ import 'package:path_provider/path_provider.dart';
 /// Media endpoints use [mediaBaseUrl] because the Wav2Vec2 model runs locally.
 class MediaModerationService {
   /// Local FastAPI with ASR loaded. Change for Android emulator to 10.0.2.2.
-  static const String mediaBaseUrl = 'http://10.249.193.222:8000';
+  static const String mediaBaseUrl = 'http://10.201.27.222:8000';
 
   static Uri _uri(String path) => Uri.parse('$mediaBaseUrl$path');
 

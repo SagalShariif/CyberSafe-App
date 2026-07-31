@@ -11,8 +11,8 @@ import '../services/like_service.dart';
 import '../services/post_service.dart';
 import '../services/user_service.dart';
 import '../services/bullying_service.dart';
+import '../services/somali_language_service.dart';
 import '../utils/media_helpers.dart';
-import '../pages/messages_page.dart';
 import '../pages/profile_page.dart';
 import '../pages/user_list_page.dart';
 import '../utils/firestore_debug.dart';
@@ -99,15 +99,6 @@ class PostCard extends StatelessWidget {
     Navigator.of(
       context,
     ).push(MaterialPageRoute(builder: (_) => ProfilePage(userId: userId)));
-  }
-
-  void openMessage(BuildContext context, String ownerId, String ownerName) {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) =>
-            ChatPage(otherUserId: ownerId, otherUserName: ownerName),
-      ),
-    );
   }
 
   void openComments(BuildContext context) {
@@ -205,7 +196,6 @@ class PostCard extends StatelessWidget {
     final fileUrl = post["fileUrl"];
     final postText = (post["text"] ?? "").toString();
     final userId = post["userId"] as String?;
-    final isOwnPost = currentUser != null && userId == currentUser.uid;
 
     if (userId == null) {
       return const SizedBox.shrink();
@@ -322,16 +312,6 @@ class PostCard extends StatelessWidget {
                         ];
                       },
                     ),
-                    if (!isOwnPost && !canManage)
-                      IconButton(
-                        icon: Icon(
-                          Icons.mail_outline,
-                          color: colorScheme.onSurfaceVariant,
-                          size: 20,
-                        ),
-                        tooltip: "Message",
-                        onPressed: () => openMessage(context, userId, userName),
-                      ),
                   ],
                 ),
               ),
@@ -655,11 +635,13 @@ class _CommentsBottomSheet extends StatefulWidget {
 
 class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
   final TextEditingController _commentController = TextEditingController();
+  final FocusNode _commentFocusNode = FocusNode();
   bool _isSending = false;
   final List<Map<String, dynamic>> _pendingComments = [];
 
   @override
   void dispose() {
+    _commentFocusNode.dispose();
     _commentController.dispose();
     super.dispose();
   }
@@ -669,8 +651,52 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     final user = FirebaseAuth.instance.currentUser;
     if (text.isEmpty || user == null || _isSending) return;
 
+    setState(() => _isSending = true);
+
+    // Strict Somali gate — always enforced (including send-anyway path).
+    try {
+      final language = await SomaliLanguageService.validate(text);
+      if (!mounted) {
+        return;
+      }
+
+      if (language['aiUnavailable'] == true) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Text check unavailable. Please try again."),
+          ),
+        );
+        setState(() => _isSending = false);
+        return;
+      }
+
+      if (language['is_somali'] != true) {
+        setState(() => _isSending = false);
+        final editText = await showSomaliLanguageWarning(context);
+        if (!mounted) return;
+        if (editText == true) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _commentFocusNode.requestFocus();
+          });
+        } else {
+          _commentController.clear();
+          _commentFocusNode.unfocus();
+        }
+        return;
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isSending = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text("Text check unavailable. Please try again."),
+          ),
+        );
+      }
+      return;
+    }
+
     if (!skipBullyingCheck) {
-      setState(() => _isSending = true);
       var proceedToSend = false;
       try {
         final result = await BullyingService.predict(text);
@@ -891,6 +917,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
                 Expanded(
                   child: TextField(
                     controller: _commentController,
+                    focusNode: _commentFocusNode,
                     autofillHints: null,
                     enableSuggestions: true,
                     autocorrect: true,

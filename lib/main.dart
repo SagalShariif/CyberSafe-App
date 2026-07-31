@@ -10,6 +10,7 @@ import 'pages/feed_page.dart';
 import 'pages/create_post_page.dart';
 import 'pages/profile_page.dart';
 import 'pages/notifications_page.dart';
+import 'pages/friend_requests_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/admin_page.dart';
 import 'pages/activity_page.dart';
@@ -68,6 +69,7 @@ class CyberSafeApp extends StatelessWidget {
             '/create-post': (context) => const CreatePostPage(),
             '/profile': (context) => const ProfilePage(),
             '/notifications': (context) => const NotificationsPage(),
+            '/friend-requests': (context) => const FriendRequestsPage(),
             '/messages': (context) => const MessagesPage(),
             '/activity': (context) => const ActivityPage(),
             '/admin': (context) => const AdminPage(),
