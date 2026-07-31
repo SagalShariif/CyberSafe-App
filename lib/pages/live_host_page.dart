@@ -2,14 +2,15 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:livekit_client/livekit_client.dart' hide ConnectionState;
 import 'package:permission_handler/permission_handler.dart';
 
 import '../models/live_session_model.dart';
+import '../services/live_kit_service.dart';
 import '../services/live_session_service.dart';
-import '../services/live_webrtc_service.dart';
+import '../services/user_service.dart';
 
-/// Host screen: local camera preview + WebRTC publish (Phase 2).
+/// Host screen: LiveKit publish (camera + mic) with local preview.
 class LiveHostPage extends StatefulWidget {
   final LiveSessionModel session;
 
@@ -26,10 +27,10 @@ class _LiveHostPageState extends State<LiveHostPage> {
   bool _busy = false;
   bool _starting = true;
   bool _closing = false;
-  String _status = 'Starting camera…';
+  String _status = 'Starting…';
   Timer? _heartbeatTimer;
   StreamSubscription<LiveSessionModel?>? _sessionSub;
-  LiveWebRtcService? _webrtc;
+  LiveKitService? _liveKit;
 
   @override
   void initState() {
@@ -50,7 +51,7 @@ class _LiveHostPageState extends State<LiveHostPage> {
   Future<void> _closeBecauseEnded() async {
     if (_closing || !mounted) return;
     _closing = true;
-    await _teardownWebRtc();
+    await _teardownLiveKit();
     if (!mounted) return;
     final navigator = Navigator.of(context);
     if (navigator.canPop()) navigator.pop();
@@ -60,16 +61,25 @@ class _LiveHostPageState extends State<LiveHostPage> {
   void dispose() {
     _heartbeatTimer?.cancel();
     unawaited(_sessionSub?.cancel());
-    unawaited(_teardownWebRtc());
+    unawaited(_teardownLiveKit());
     super.dispose();
   }
 
-  Future<void> _teardownWebRtc() async {
-    final rtc = _webrtc;
-    _webrtc = null;
-    if (rtc != null) {
-      await rtc.dispose();
+  Future<void> _teardownLiveKit() async {
+    final lk = _liveKit;
+    _liveKit = null;
+    if (lk != null) {
+      lk.removeListener(_onLiveKitChanged);
+      await lk.disconnect();
+      lk.dispose();
     }
+  }
+
+  void _onLiveKitChanged() {
+    if (!mounted || _closing) return;
+    final lk = _liveKit;
+    if (lk == null) return;
+    setState(() => _status = lk.status);
   }
 
   void _startHeartbeat() {
@@ -89,7 +99,24 @@ class _LiveHostPageState extends State<LiveHostPage> {
   Future<bool> _requestPermissions() async {
     final cam = await Permission.camera.request();
     final mic = await Permission.microphone.request();
-    return cam.isGranted && mic.isGranted;
+    if (!cam.isGranted && !mic.isGranted) {
+      return false;
+    }
+    if (!cam.isGranted) {
+      setState(() {
+        _starting = false;
+        _status = 'Camera permission is required to go live.';
+      });
+      return false;
+    }
+    if (!mic.isGranted) {
+      setState(() {
+        _starting = false;
+        _status = 'Microphone permission is required to go live.';
+      });
+      return false;
+    }
+    return true;
   }
 
   Future<void> _startBroadcast() async {
@@ -103,55 +130,50 @@ class _LiveHostPageState extends State<LiveHostPage> {
     }
 
     final granted = await _requestPermissions();
-    if (!mounted) return;
-    if (!granted) {
-      setState(() {
-        _starting = false;
-        _status = 'Camera and microphone permission are required to go live.';
-      });
-      return;
-    }
+    if (!mounted || !granted) return;
 
-    final rtc = LiveWebRtcService(
-      sessionId: _session.id,
-      localUid: user.uid,
-      isHost: true,
-    );
-    rtc.onStatus = (msg) {
-      if (!mounted) return;
-      setState(() => _status = msg);
-    };
-    rtc.onError = (err) {
-      debugPrint('Host WebRTC error: $err');
-      if (!mounted) return;
-      setState(() => _status = 'WebRTC error: $err');
-    };
+    final lk = LiveKitService();
+    lk.addListener(_onLiveKitChanged);
 
     try {
-      await rtc.initialize();
-      await rtc.startHost();
+      setState(() {
+        _liveKit = lk;
+        _status = 'Connecting…';
+      });
+
+      final displayName = await UserService.getDisplayName(user.uid);
+      // Room name = live session ID (unique per session; not a shared permanent room).
+      await lk.connectAsHost(
+        roomName: _session.id,
+        participantIdentity: user.uid,
+        participantName: displayName,
+      );
       if (!mounted) {
-        await rtc.dispose();
+        lk.removeListener(_onLiveKitChanged);
+        await lk.disconnect();
+        lk.dispose();
         return;
       }
       setState(() {
-        _webrtc = rtc;
         _starting = false;
-        _status = 'You are live — waiting for a viewer…';
+        _status = lk.status;
       });
     } catch (e) {
-      await rtc.dispose();
+      await lk.disconnect();
+      lk.removeListener(_onLiveKitChanged);
+      lk.dispose();
       if (!mounted) return;
       setState(() {
+        _liveKit = null;
         _starting = false;
-        _status = 'Could not start camera: $e';
+        _status = 'Could not go live: $e';
       });
     }
   }
 
   Future<void> _endLive() async {
     final user = FirebaseAuth.instance.currentUser;
-    if (user == null || _busy) return;
+    if (user == null || _busy || _starting) return;
 
     final confirm = await showDialog<bool>(
       context: context,
@@ -178,7 +200,7 @@ class _LiveHostPageState extends State<LiveHostPage> {
     setState(() => _busy = true);
     _closing = true;
     try {
-      await _teardownWebRtc();
+      await _teardownLiveKit();
       await LiveSessionService.endLive(
         sessionId: _session.id,
         hostId: user.uid,
@@ -198,140 +220,155 @@ class _LiveHostPageState extends State<LiveHostPage> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final renderer = _webrtc?.localRenderer;
+    final localTrack = _liveKit?.localVideoTrack;
+    final connectedViewers = _liveKit?.isConnected == true
+        ? _liveKit!.connectedViewerCount
+        : _session.viewerCount;
+    final connectionLabel = _liveKit == null
+        ? _status
+        : '$_status · ${_liveKit!.connectionState.name}';
 
-    return Scaffold(
-      backgroundColor: Colors.black,
-      appBar: AppBar(
-        title: const Text('You are live'),
-        backgroundColor: const Color(0xFF0F172A),
-        foregroundColor: Colors.white,
-      ),
-      body: SafeArea(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFDC2626),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          'LIVE',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w800,
-                            fontSize: 13,
+    return PopScope(
+      canPop: !_starting && !_busy,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) {
+          await _teardownLiveKit();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          title: const Text('You are live'),
+          backgroundColor: const Color(0xFF0F172A),
+          foregroundColor: Colors.white,
+        ),
+        body: SafeArea(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
                           ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Text(
-                        '${_session.viewerCount} watching',
-                        style: const TextStyle(color: Colors.white70),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    _session.title,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 20,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _status,
-                    style: TextStyle(
-                      color: colorScheme.primary.withValues(alpha: 0.95),
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: ColoredBox(
-                    color: const Color(0xFF111827),
-                    child: _starting || renderer == null
-                        ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (_starting)
-                                  const CircularProgressIndicator(
-                                    color: Colors.white,
-                                  ),
-                                if (_starting) const SizedBox(height: 16),
-                                Padding(
-                                  padding: const EdgeInsets.all(24),
-                                  child: Text(
-                                    _status,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(color: Colors.white70),
-                                  ),
-                                ),
-                              ],
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDC2626),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'LIVE',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
                             ),
-                          )
-                        : RTCVideoView(
-                            renderer,
-                            objectFit:
-                                RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
-                            mirror: true,
                           ),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          '$connectedViewers watching',
+                          style: const TextStyle(color: Colors.white70),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      _session.title,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                        fontSize: 20,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      connectionLabel,
+                      style: TextStyle(
+                        color: colorScheme.primary.withValues(alpha: 0.95),
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(16),
+                    child: ColoredBox(
+                      color: const Color(0xFF111827),
+                      child: _starting || localTrack == null
+                          ? Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_starting)
+                                    const CircularProgressIndicator(
+                                      color: Colors.white,
+                                    ),
+                                  if (_starting) const SizedBox(height: 16),
+                                  Padding(
+                                    padding: const EdgeInsets.all(24),
+                                    child: Text(
+                                      _status,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            )
+                          : VideoTrackRenderer(
+                              localTrack,
+                              fit: VideoViewFit.cover,
+                              mirrorMode: VideoViewMirrorMode.mirror,
+                            ),
+                    ),
                   ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-              child: Column(
-                children: [
-                  ElevatedButton.icon(
-                    onPressed: _busy ? null : _endLive,
-                    icon: const Icon(Icons.stop_circle_outlined),
-                    label: const Text('End Live'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size.fromHeight(48),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                child: Column(
+                  children: [
+                    ElevatedButton.icon(
+                      onPressed: (_busy || _starting) ? null : _endLive,
+                      icon: const Icon(Icons.stop_circle_outlined),
+                      label: const Text('End Live'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFDC2626),
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
+                      ),
                     ),
-                  ),
-                  TextButton(
-                    onPressed: _busy
-                        ? null
-                        : () async {
-                            await _teardownWebRtc();
-                            if (!context.mounted) return;
-                            Navigator.pop(context);
-                          },
-                    child: const Text(
-                      'Back to lobby',
-                      style: TextStyle(color: _primaryPurple),
+                    TextButton(
+                      onPressed: (_busy || _starting)
+                          ? null
+                          : () async {
+                              await _teardownLiveKit();
+                              if (!context.mounted) return;
+                              Navigator.pop(context);
+                            },
+                      child: const Text(
+                        'Back to lobby',
+                        style: TextStyle(color: _primaryPurple),
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -144,7 +144,7 @@ class LiveSessionService {
     return _sessions.doc(sessionId).collection('viewers');
   }
 
-  /// Join as the single viewer for Phase 2 (one host + one viewer).
+  /// Join as a viewer (multi-viewer via LiveKit; Firestore tracks presence).
   static Future<void> joinAsViewer({
     required String sessionId,
     required String viewerId,
@@ -164,14 +164,6 @@ class LiveSessionService {
     }
 
     final viewers = viewersRef(sessionId);
-    final existing = await viewers.get();
-    final alreadyIn = existing.docs.any((d) => d.id == viewerId);
-    if (!alreadyIn && existing.docs.isNotEmpty) {
-      throw StateError(
-        'This live already has a viewer. Phase 2 supports one viewer only.',
-      );
-    }
-
     await viewers.doc(viewerId).set({
       'uid': viewerId,
       'displayName': displayName,
