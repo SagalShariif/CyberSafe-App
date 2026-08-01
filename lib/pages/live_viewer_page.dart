@@ -8,6 +8,7 @@ import '../models/live_session_model.dart';
 import '../services/live_kit_service.dart';
 import '../services/live_session_service.dart';
 import '../services/user_service.dart';
+import '../widgets/live_caption_overlay.dart';
 
 /// Viewer screen: LiveKit subscribe-only (host video + audio).
 class LiveViewerPage extends StatefulWidget {
@@ -168,8 +169,9 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   }
 
   Widget _buildRemoteVideoArea(List<VideoTrack> remoteTracks) {
+    final Widget videoBody;
     if (remoteTracks.isEmpty) {
-      return Center(
+      videoBody = Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -193,10 +195,8 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
           ],
         ),
       );
-    }
-
-    if (remoteTracks.length == 1) {
-      return Stack(
+    } else if (remoteTracks.length == 1) {
+      videoBody = Stack(
         fit: StackFit.expand,
         children: [
           VideoTrackRenderer(
@@ -215,26 +215,37 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
             ),
         ],
       );
+    } else {
+      // Multiple remote publishers: keep the same chrome, show a 2-column grid.
+      videoBody = GridView.builder(
+        padding: EdgeInsets.zero,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          crossAxisSpacing: 4,
+          mainAxisSpacing: 4,
+        ),
+        itemCount: remoteTracks.length,
+        itemBuilder: (context, index) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(8),
+            child: VideoTrackRenderer(
+              remoteTracks[index],
+              fit: VideoViewFit.cover,
+            ),
+          );
+        },
+      );
     }
 
-    // Multiple remote publishers: keep the same chrome, show a 2-column grid.
-    return GridView.builder(
-      padding: EdgeInsets.zero,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        crossAxisSpacing: 4,
-        mainAxisSpacing: 4,
-      ),
-      itemCount: remoteTracks.length,
-      itemBuilder: (context, index) {
-        return ClipRRect(
-          borderRadius: BorderRadius.circular(8),
-          child: VideoTrackRenderer(
-            remoteTracks[index],
-            fit: VideoViewFit.cover,
-          ),
-        );
-      },
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        videoBody,
+        // Captions sit on the video only — never over Leave live.
+        LiveCaptionLayer(
+          captionListenable: _liveKit?.captionText,
+        ),
+      ],
     );
   }
 

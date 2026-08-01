@@ -7,6 +7,9 @@ import 'package:livekit_client/livekit_client.dart';
 
 import 'bullying_service.dart';
 
+/// LiveKit data topic used by the hidden Python ASR agent.
+const String kLiveAsrTopic = 'cybersafe.asr';
+
 /// Temporary LiveKit participant credentials from FastAPI `POST /live/token`.
 ///
 /// Never store these in Firestore. Cleared from memory on [disconnect].
@@ -48,6 +51,13 @@ class LiveKitService extends ChangeNotifier {
   Object? _lastError;
   bool _disposed = false;
   bool _connecting = false;
+
+  /// Latest caption line for host/viewer UI (updated from [kLiveAsrTopic] packets).
+  final ValueNotifier<String> captionText = ValueNotifier<String>('');
+
+  int? _lastCaptionChunkIndex;
+  String _lastCaptionDisplay = '';
+  bool _captionNotifierDisposed = false;
 
   Room? get room => _room;
   ConnectionState get connectionState =>
@@ -283,6 +293,7 @@ class LiveKitService extends ChangeNotifier {
       ..on<RoomDisconnectedEvent>((event) {
         if (_disposed) return;
         final reason = event.reason?.name ?? 'unknown';
+        _clearCaptions();
         _setStatus('Disconnected ($reason)');
         _notify();
       })
@@ -322,7 +333,71 @@ class LiveKitService extends ChangeNotifier {
           'LiveKitService: participant left ${event.participant.identity}',
         );
         _notify();
-      });
+      })
+      ..on<DataReceivedEvent>(_onDataReceived);
+  }
+
+  void _onDataReceived(DataReceivedEvent event) {
+    if (_disposed) return;
+    // Ignore unrelated topics (chat, etc.).
+    if (event.topic != kLiveAsrTopic) return;
+
+    try {
+      final raw = utf8.decode(event.data, allowMalformed: true);
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+
+      final map = Map<String, dynamic>.from(decoded);
+      final partial = map['partial_transcript']?.toString().trim() ?? '';
+      final finalTranscript = map['final_transcript']?.toString().trim() ?? '';
+      final chunkIndex = map['chunk_index'];
+
+      final String display;
+      if (partial.isNotEmpty) {
+        display = partial;
+      } else if (finalTranscript.isNotEmpty) {
+        display = _recentPhrase(finalTranscript);
+      } else {
+        return;
+      }
+
+      // Skip duplicate captions (same text / same chunk).
+      if (display == _lastCaptionDisplay) return;
+      if (chunkIndex is int &&
+          chunkIndex == _lastCaptionChunkIndex &&
+          display == captionText.value) {
+        return;
+      }
+
+      _lastCaptionDisplay = display;
+      if (chunkIndex is int) {
+        _lastCaptionChunkIndex = chunkIndex;
+      }
+      captionText.value = display;
+    } catch (e) {
+      debugPrint('LiveKitService: ASR caption parse error: $e');
+    }
+  }
+
+  /// Prefer a short ending of the accumulated final transcript.
+  static String _recentPhrase(String finalTranscript) {
+    final t = finalTranscript.trim();
+    if (t.length <= 140) return t;
+    final cut = t.substring(t.length - 140);
+    final space = cut.indexOf(' ');
+    if (space > 0 && space < cut.length - 1) {
+      return cut.substring(space + 1).trim();
+    }
+    return cut.trim();
+  }
+
+  void _clearCaptions() {
+    _lastCaptionChunkIndex = null;
+    _lastCaptionDisplay = '';
+    if (_captionNotifierDisposed) return;
+    if (captionText.value.isNotEmpty) {
+      captionText.value = '';
+    }
   }
 
   void _onRoomChanged() {
@@ -345,6 +420,7 @@ class LiveKitService extends ChangeNotifier {
     final listener = _listener;
     _room = null;
     _listener = null;
+    _clearCaptions();
 
     if (room != null) {
       room.removeListener(_onRoomChanged);
@@ -381,6 +457,9 @@ class LiveKitService extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _clearCaptions();
+    _captionNotifierDisposed = true;
+    captionText.dispose();
     unawaited(disconnect());
     super.dispose();
   }

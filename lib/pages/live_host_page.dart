@@ -9,6 +9,7 @@ import '../models/live_session_model.dart';
 import '../services/live_kit_service.dart';
 import '../services/live_session_service.dart';
 import '../services/user_service.dart';
+import '../widgets/live_caption_overlay.dart';
 
 /// Host screen: LiveKit publish (camera + mic) with local preview.
 class LiveHostPage extends StatefulWidget {
@@ -305,8 +306,11 @@ class _LiveHostPageState extends State<LiveHostPage> {
                     borderRadius: BorderRadius.circular(16),
                     child: ColoredBox(
                       color: const Color(0xFF111827),
-                      child: _starting || localTrack == null
-                          ? Center(
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          if (_starting || localTrack == null)
+                            Center(
                               child: Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
@@ -328,11 +332,18 @@ class _LiveHostPageState extends State<LiveHostPage> {
                                 ],
                               ),
                             )
-                          : VideoTrackRenderer(
+                          else
+                            VideoTrackRenderer(
                               localTrack,
                               fit: VideoViewFit.cover,
                               mirrorMode: VideoViewMirrorMode.mirror,
                             ),
+                          // Captions sit on the video only — never over End Live.
+                          LiveCaptionLayer(
+                            captionListenable: _liveKit?.captionText,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
