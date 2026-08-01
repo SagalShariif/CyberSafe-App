@@ -7,8 +7,20 @@ import 'package:livekit_client/livekit_client.dart';
 
 import 'bullying_service.dart';
 
-/// LiveKit data topic used by the hidden Python ASR agent.
+/// LiveKit data topic used by the Python ASR agent.
 const String kLiveAsrTopic = 'cybersafe.asr';
+
+/// Sync metadata from the Python worker (measured moderated-audio delay).
+const String kLiveSyncTopic = 'cybersafe.sync';
+
+/// Moderated audio track published by the Python worker (Stage 1+).
+const String kModeratedAudioTrackName = 'cybersafe_moderated_audio';
+
+/// Identity prefix for the Python ASR / moderation agent participant.
+const String kAsrAgentIdentityPrefix = 'cybersafe-asr-agent';
+
+/// Default viewer video delay while waiting for a measured value from the agent.
+const int kDefaultModeratedAudioDelayMs = 1500;
 
 /// Temporary LiveKit participant credentials from FastAPI `POST /live/token`.
 ///
@@ -55,9 +67,25 @@ class LiveKitService extends ChangeNotifier {
   /// Latest caption line for host/viewer UI (updated from [kLiveAsrTopic] packets).
   final ValueNotifier<String> captionText = ValueNotifier<String>('');
 
+  /// True when the viewer is receiving [kModeratedAudioTrackName].
+  final ValueNotifier<bool> moderatedAudioAvailable = ValueNotifier<bool>(false);
+
+  /// Non-null when moderated audio failed / disappeared unexpectedly.
+  final ValueNotifier<String?> moderatedAudioError = ValueNotifier<String?>(null);
+
+  /// Effective moderated-audio delay (ms) used to delay viewer video playout.
+  final ValueNotifier<int> moderatedAudioDelayMs =
+      ValueNotifier<int>(kDefaultModeratedAudioDelayMs);
+
   int? _lastCaptionChunkIndex;
   String _lastCaptionDisplay = '';
   bool _captionNotifierDisposed = false;
+  bool _moderatedNotifierDisposed = false;
+  bool _delayNotifierDisposed = false;
+  bool _errorNotifierDisposed = false;
+  String _role = '';
+  bool _sawModeratedTrack = false;
+  Timer? _moderatedWaitTimer;
 
   Room? get room => _room;
   ConnectionState get connectionState =>
@@ -66,6 +94,8 @@ class LiveKitService extends ChangeNotifier {
   Object? get lastError => _lastError;
   bool get isConnecting => _connecting;
   bool get isConnected => connectionState == ConnectionState.connected;
+  String get role => _role;
+  bool get isViewer => _role == 'viewer';
 
   /// Local camera track for host preview (null for viewers).
   VideoTrack? get localVideoTrack {
@@ -112,10 +142,24 @@ class LiveKitService extends ChangeNotifier {
 
   bool get hasRemoteVideo => remoteVideoTracks.isNotEmpty;
 
-  /// Remote participants currently connected in the LiveKit room.
-  ///
-  /// For the host this is the live connected viewer count.
-  int get connectedViewerCount => _room?.remoteParticipants.length ?? 0;
+  /// Remote human viewers currently connected (excludes the ASR agent).
+  int get connectedViewerCount {
+    final remotes = _room?.remoteParticipants.values;
+    if (remotes == null) return 0;
+    var count = 0;
+    for (final p in remotes) {
+      if (p.identity.startsWith(kAsrAgentIdentityPrefix)) continue;
+      count++;
+    }
+    return count;
+  }
+
+  static bool isAsrAgentIdentity(String identity) =>
+      identity.startsWith(kAsrAgentIdentityPrefix);
+
+  static bool isModeratedAudioPublication(RemoteTrackPublication publication) =>
+      publication.kind == TrackType.AUDIO &&
+      publication.name == kModeratedAudioTrackName;
 
   /// Requests a temporary participant token from FastAPI.
   ///
@@ -210,6 +254,8 @@ class LiveKitService extends ChangeNotifier {
 
     _connecting = true;
     _lastError = null;
+    _role = role;
+    _setModeratedAudioAvailable(false);
     _setStatus(publishMedia ? 'Requesting host token…' : 'Requesting viewer token…');
 
     try {
@@ -245,6 +291,9 @@ class LiveKitService extends ChangeNotifier {
 
       _room = room;
       _listener = listener;
+      // Apply audio policy to tracks already present (agent may join first/last).
+      await _applyAudioRoutingForRoom(room);
+      _scanAgentDelayAttributes(room);
       _setStatus(
         publishMedia ? 'Connected — enabling camera…' : 'Connected — waiting for host…',
       );
@@ -269,6 +318,7 @@ class LiveKitService extends ChangeNotifier {
         _setStatus(
           hasRemoteVideo ? 'Watching host' : 'Connected — waiting for host video…',
         );
+        _armModeratedAudioWaitTimer();
       }
       _notify();
     } catch (e) {
@@ -294,6 +344,7 @@ class LiveKitService extends ChangeNotifier {
         if (_disposed) return;
         final reason = event.reason?.name ?? 'unknown';
         _clearCaptions();
+        _clearModeratedAudioState();
         _setStatus('Disconnected ($reason)');
         _notify();
       })
@@ -309,15 +360,35 @@ class LiveKitService extends ChangeNotifier {
         if (_disposed) return;
         debugPrint(
           'LiveKitService: subscribed ${event.track.kind.name} '
+          'name=${event.publication.name} '
           'from ${event.participant.identity}',
         );
+        if (event.track.kind == TrackType.AUDIO) {
+          if (event.publication.name == kModeratedAudioTrackName) {
+            debugPrint(
+              'LiveKitService: Viewer subscribed to $kModeratedAudioTrackName '
+              'from ${event.participant.identity}',
+            );
+          }
+          unawaited(_routeRemoteAudio(event.publication, event.participant));
+        }
         if (event.track.kind == TrackType.VIDEO) {
           _setStatus('Watching host');
         }
         _notify();
       })
-      ..on<TrackUnsubscribedEvent>((_) {
+      ..on<TrackUnsubscribedEvent>((event) {
         if (_disposed) return;
+        if (isModeratedAudioPublication(event.publication)) {
+          debugPrint(
+            'LiveKitService: moderated audio track unsubscribed '
+            'name=${event.publication.name}',
+          );
+          _setModeratedAudioAvailable(false);
+          if (_sawModeratedTrack) {
+            _setModeratedAudioError('Moderated audio unavailable');
+          }
+        }
         _notify();
       })
       ..on<ParticipantConnectedEvent>((event) {
@@ -325,6 +396,7 @@ class LiveKitService extends ChangeNotifier {
         debugPrint(
           'LiveKitService: participant joined ${event.participant.identity}',
         );
+        _readDelayFromParticipant(event.participant);
         _notify();
       })
       ..on<ParticipantDisconnectedEvent>((event) {
@@ -334,11 +406,163 @@ class LiveKitService extends ChangeNotifier {
         );
         _notify();
       })
+      ..on<ParticipantAttributesChanged>((event) {
+        if (_disposed) return;
+        _readDelayFromParticipant(event.participant);
+      })
       ..on<DataReceivedEvent>(_onDataReceived);
+  }
+
+  /// Stage 1 audio policy:
+  /// - Viewer: play only [kModeratedAudioTrackName].
+  /// - Mute raw host mic only while moderated audio is available (no echo).
+  /// - Host: disable all remote audio (avoid delayed self-echo).
+  Future<void> _routeRemoteAudio(
+    RemoteTrackPublication publication,
+    RemoteParticipant participant,
+  ) async {
+    if (_disposed || publication.kind != TrackType.AUDIO) return;
+
+    final isModerated = isModeratedAudioPublication(publication);
+
+    if (!isViewer) {
+      try {
+        await publication.disable();
+      } catch (e) {
+        debugPrint('LiveKitService: host audio disable failed: $e');
+      }
+      return;
+    }
+
+    if (isModerated) {
+      try {
+        await publication.enable();
+        _sawModeratedTrack = true;
+        _setModeratedAudioError(null);
+        _setModeratedAudioAvailable(true);
+        debugPrint(
+          'LiveKitService: playing $kModeratedAudioTrackName '
+          'from ${participant.identity}',
+        );
+        // Mute raw host mic only after moderated track is actually playing.
+        await _muteRawRemoteAudio(exceptModerated: true);
+      } catch (e) {
+        debugPrint('LiveKitService: enable moderated audio failed: $e');
+        _setModeratedAudioAvailable(false);
+        _setModeratedAudioError('Moderated audio unavailable');
+      }
+      return;
+    }
+
+    // Raw host (or other) audio: mute only while moderated track is available.
+    if (moderatedAudioAvailable.value) {
+      try {
+        await publication.disable();
+        debugPrint(
+          'LiveKitService: muted raw remote audio '
+          'name=${publication.name} from ${participant.identity}',
+        );
+      } catch (e) {
+        debugPrint('LiveKitService: disable raw audio failed: $e');
+      }
+    } else {
+      // Keep muted for safety (never fall back to raw mic), but do not pretend
+      // moderated audio is ready.
+      try {
+        await publication.disable();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _muteRawRemoteAudio({required bool exceptModerated}) async {
+    final room = _room;
+    if (room == null) return;
+    for (final participant in room.remoteParticipants.values) {
+      for (final publication in participant.audioTrackPublications) {
+        if (!publication.subscribed) continue;
+        if (exceptModerated && isModeratedAudioPublication(publication)) {
+          continue;
+        }
+        try {
+          await publication.disable();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _applyAudioRoutingForRoom(Room room) async {
+    for (final participant in room.remoteParticipants.values) {
+      for (final publication in participant.audioTrackPublications) {
+        if (!publication.subscribed) continue;
+        await _routeRemoteAudio(publication, participant);
+      }
+    }
+  }
+
+  void _armModeratedAudioWaitTimer() {
+    _moderatedWaitTimer?.cancel();
+    if (!isViewer) return;
+    _moderatedWaitTimer = Timer(const Duration(seconds: 12), () {
+      if (_disposed || !isViewer) return;
+      if (moderatedAudioAvailable.value) return;
+      _setModeratedAudioError('Moderated audio unavailable');
+      debugPrint(
+        'LiveKitService: timed out waiting for $kModeratedAudioTrackName',
+      );
+    });
+  }
+
+  void _setModeratedAudioAvailable(bool value) {
+    if (_moderatedNotifierDisposed) return;
+    if (value) {
+      _moderatedWaitTimer?.cancel();
+      _moderatedWaitTimer = null;
+    }
+    if (moderatedAudioAvailable.value != value) {
+      moderatedAudioAvailable.value = value;
+    }
+  }
+
+  void _setModeratedAudioError(String? value) {
+    if (_errorNotifierDisposed) return;
+    if (moderatedAudioError.value != value) {
+      moderatedAudioError.value = value;
+    }
+  }
+
+  void _setModeratedAudioDelayMs(int ms) {
+    if (_delayNotifierDisposed) return;
+    final clamped = ms.clamp(50, 5000);
+    if (moderatedAudioDelayMs.value != clamped) {
+      moderatedAudioDelayMs.value = clamped;
+      debugPrint('LiveKitService: moderated audio delay set to ${clamped}ms');
+    }
+  }
+
+  void _readDelayFromParticipant(Participant participant) {
+    if (!isAsrAgentIdentity(participant.identity)) return;
+    final raw = participant.attributes['moderated_audio_delay_ms'];
+    if (raw == null) return;
+    final ms = int.tryParse(raw);
+    if (ms != null) {
+      _setModeratedAudioDelayMs(ms);
+    }
+  }
+
+  void _scanAgentDelayAttributes(Room room) {
+    for (final p in room.remoteParticipants.values) {
+      _readDelayFromParticipant(p);
+    }
   }
 
   void _onDataReceived(DataReceivedEvent event) {
     if (_disposed) return;
+
+    if (event.topic == kLiveSyncTopic) {
+      _onSyncData(event);
+      return;
+    }
+
     // Ignore unrelated topics (chat, etc.).
     if (event.topic != kLiveAsrTopic) return;
 
@@ -379,6 +603,26 @@ class LiveKitService extends ChangeNotifier {
     }
   }
 
+  void _onSyncData(DataReceivedEvent event) {
+    try {
+      final raw = utf8.decode(event.data, allowMalformed: true);
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return;
+      final map = Map<String, dynamic>.from(decoded);
+      final ms = map['moderated_audio_delay_ms'];
+      if (ms is int) {
+        _setModeratedAudioDelayMs(ms);
+      } else if (ms is num) {
+        _setModeratedAudioDelayMs(ms.round());
+      } else if (ms != null) {
+        final parsed = int.tryParse(ms.toString());
+        if (parsed != null) _setModeratedAudioDelayMs(parsed);
+      }
+    } catch (e) {
+      debugPrint('LiveKitService: sync parse error: $e');
+    }
+  }
+
   /// Prefer a short ending of the accumulated final transcript.
   static String _recentPhrase(String finalTranscript) {
     final t = finalTranscript.trim();
@@ -398,6 +642,15 @@ class LiveKitService extends ChangeNotifier {
     if (captionText.value.isNotEmpty) {
       captionText.value = '';
     }
+  }
+
+  void _clearModeratedAudioState() {
+    _moderatedWaitTimer?.cancel();
+    _moderatedWaitTimer = null;
+    _sawModeratedTrack = false;
+    _setModeratedAudioAvailable(false);
+    _setModeratedAudioError(null);
+    _setModeratedAudioDelayMs(kDefaultModeratedAudioDelayMs);
   }
 
   void _onRoomChanged() {
@@ -421,6 +674,7 @@ class LiveKitService extends ChangeNotifier {
     _room = null;
     _listener = null;
     _clearCaptions();
+    _clearModeratedAudioState();
 
     if (room != null) {
       room.removeListener(_onRoomChanged);
@@ -458,8 +712,15 @@ class LiveKitService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _clearCaptions();
+    _clearModeratedAudioState();
     _captionNotifierDisposed = true;
+    _moderatedNotifierDisposed = true;
+    _delayNotifierDisposed = true;
+    _errorNotifierDisposed = true;
     captionText.dispose();
+    moderatedAudioAvailable.dispose();
+    moderatedAudioError.dispose();
+    moderatedAudioDelayMs.dispose();
     unawaited(disconnect());
     super.dispose();
   }

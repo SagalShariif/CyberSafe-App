@@ -8,6 +8,7 @@ import '../models/live_session_model.dart';
 import '../services/live_kit_service.dart';
 import '../services/live_session_service.dart';
 import '../services/user_service.dart';
+import '../widgets/delayed_remote_video.dart';
 import '../widgets/live_caption_overlay.dart';
 
 /// Viewer screen: LiveKit subscribe-only (host video + audio).
@@ -26,6 +27,7 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   bool _leaving = false;
   bool _joining = true;
   bool _hasRemoteVideo = false;
+  bool _videoDelayReady = false;
   StreamSubscription<LiveSessionModel?>? _sessionSub;
   LiveKitService? _liveKit;
 
@@ -142,6 +144,7 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   Future<void> _leave({required bool pop, bool endedByHost = false}) async {
     if (_leaving) return;
     _leaving = true;
+    _videoDelayReady = false;
 
     final user = FirebaseAuth.instance.currentUser;
     final lk = _liveKit;
@@ -168,10 +171,34 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     }
   }
 
-  Widget _buildRemoteVideoArea(List<VideoTrack> remoteTracks) {
-    final Widget videoBody;
+  Widget _buildHostVideo({
+    required VideoTrack track,
+    required Duration delay,
+    required bool useDelayed,
+  }) {
+    if (!useDelayed) {
+      // Do not keep a permanently delayed silent video when moderated audio is down.
+      return VideoTrackRenderer(track, fit: VideoViewFit.cover);
+    }
+    return DelayedRemoteVideo(
+      track: track,
+      delay: delay,
+      fit: VideoViewFit.cover,
+      onBufferReadyChanged: (ready) {
+        if (!mounted || _leaving) return;
+        if (_videoDelayReady == ready) return;
+        setState(() => _videoDelayReady = ready);
+      },
+    );
+  }
+
+  Widget _buildVideoBody({
+    required List<VideoTrack> remoteTracks,
+    required Duration delay,
+    required bool useDelayed,
+  }) {
     if (remoteTracks.isEmpty) {
-      videoBody = Center(
+      return Center(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -195,13 +222,16 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
           ],
         ),
       );
-    } else if (remoteTracks.length == 1) {
-      videoBody = Stack(
+    }
+
+    if (remoteTracks.length == 1) {
+      return Stack(
         fit: StackFit.expand,
         children: [
-          VideoTrackRenderer(
-            remoteTracks.first,
-            fit: VideoViewFit.cover,
+          _buildHostVideo(
+            track: remoteTracks.first,
+            delay: delay,
+            useDelayed: useDelayed,
           ),
           if (!_hasRemoteVideo)
             const ColoredBox(
@@ -215,36 +245,119 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
             ),
         ],
       );
-    } else {
-      // Multiple remote publishers: keep the same chrome, show a 2-column grid.
-      videoBody = GridView.builder(
-        padding: EdgeInsets.zero,
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 2,
-          crossAxisSpacing: 4,
-          mainAxisSpacing: 4,
-        ),
-        itemCount: remoteTracks.length,
-        itemBuilder: (context, index) {
-          return ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: VideoTrackRenderer(
-              remoteTracks[index],
-              fit: VideoViewFit.cover,
-            ),
-          );
-        },
-      );
     }
+
+    return GridView.builder(
+      padding: EdgeInsets.zero,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 4,
+        mainAxisSpacing: 4,
+      ),
+      itemCount: remoteTracks.length,
+      itemBuilder: (context, index) {
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: index == 0
+              ? _buildHostVideo(
+                  track: remoteTracks[index],
+                  delay: delay,
+                  useDelayed: useDelayed,
+                )
+              : VideoTrackRenderer(
+                  remoteTracks[index],
+                  fit: VideoViewFit.cover,
+                ),
+        );
+      },
+    );
+  }
+
+  Widget _statusBanner(String message) {
+    return Align(
+      alignment: Alignment.topCenter,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            color: Color(0xCC111827),
+            borderRadius: BorderRadius.all(Radius.circular(8)),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            child: Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildRemoteVideoArea(List<VideoTrack> remoteTracks) {
+    final lk = _liveKit;
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        videoBody,
-        // Captions sit on the video only — never over Leave live.
+        if (lk != null)
+          ValueListenableBuilder<bool>(
+            valueListenable: lk.moderatedAudioAvailable,
+            builder: (context, audioReady, _) {
+              return ValueListenableBuilder<int>(
+                valueListenable: lk.moderatedAudioDelayMs,
+                builder: (context, delayMs, _) {
+                  // Delayed video only when moderated audio + delay are available.
+                  final useDelayed = audioReady;
+                  if (!useDelayed && _videoDelayReady) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (mounted && _videoDelayReady) {
+                        setState(() => _videoDelayReady = false);
+                      }
+                    });
+                  }
+                  return _buildVideoBody(
+                    remoteTracks: remoteTracks,
+                    delay: Duration(milliseconds: delayMs),
+                    useDelayed: useDelayed,
+                  );
+                },
+              );
+            },
+          )
+        else
+          _buildVideoBody(
+            remoteTracks: remoteTracks,
+            delay: const Duration(milliseconds: kDefaultModeratedAudioDelayMs),
+            useDelayed: false,
+          ),
         LiveCaptionLayer(
-          captionListenable: _liveKit?.captionText,
+          captionListenable: lk?.captionText,
         ),
+        if (lk != null && !_joining)
+          ValueListenableBuilder<bool>(
+            valueListenable: lk.moderatedAudioAvailable,
+            builder: (context, audioReady, _) {
+              return ValueListenableBuilder<String?>(
+                valueListenable: lk.moderatedAudioError,
+                builder: (context, error, _) {
+                  if (audioReady && _videoDelayReady) {
+                    return const SizedBox.shrink();
+                  }
+                  if (error != null && error.isNotEmpty) {
+                    return _statusBanner(error);
+                  }
+                  if (!audioReady) {
+                    return _statusBanner('Synchronizing moderated stream…');
+                  }
+                  // Audio ready, video delay buffer still filling.
+                  return _statusBanner('Synchronizing moderated stream…');
+                },
+              );
+            },
+          ),
       ],
     );
   }
