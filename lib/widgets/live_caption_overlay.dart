@@ -18,7 +18,7 @@ class LiveCaptionOverlay extends StatelessWidget {
           constraints: const BoxConstraints(maxWidth: 640),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.62),
+              color: Colors.black.withValues(alpha: 0.66),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Padding(
@@ -59,7 +59,7 @@ class LiveCaptionLayer extends StatelessWidget {
       builder: (context, value, _) {
         if (value.trim().isEmpty) return const SizedBox.shrink();
         return Padding(
-          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
           child: LiveCaptionOverlay(text: value),
         );
       },

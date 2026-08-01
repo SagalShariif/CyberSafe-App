@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 
+import '../config/live_stream_config.dart';
+import '../utils/web_video_playout_delay.dart';
 import 'bullying_service.dart';
 
 /// LiveKit data topic used by the Python ASR agent.
@@ -79,6 +81,7 @@ class LiveKitService extends ChangeNotifier {
 
   int? _lastCaptionChunkIndex;
   String _lastCaptionDisplay = '';
+  String _lastFinalTranscript = '';
   bool _captionNotifierDisposed = false;
   bool _moderatedNotifierDisposed = false;
   bool _delayNotifierDisposed = false;
@@ -86,6 +89,10 @@ class LiveKitService extends ChangeNotifier {
   String _role = '';
   bool _sawModeratedTrack = false;
   Timer? _moderatedWaitTimer;
+  Timer? _videoPlayoutRetryTimer;
+  int _lastAppliedVideoDelayMs = -1;
+  int _lastLoggedEffectiveDelayMs = -1;
+  int _videoPlayoutApplyAttempts = 0;
 
   Room? get room => _room;
   ConnectionState get connectionState =>
@@ -374,6 +381,11 @@ class LiveKitService extends ChangeNotifier {
         }
         if (event.track.kind == TrackType.VIDEO) {
           _setStatus('Watching host');
+          // Align host camera playout with moderated-audio delay (Web only).
+          // Force re-apply — transceiver may have just become ready.
+          _lastAppliedVideoDelayMs = -1;
+          _applyViewerVideoPlayoutDelay(force: true);
+          _armVideoPlayoutRetry();
         }
         _notify();
       })
@@ -410,6 +422,8 @@ class LiveKitService extends ChangeNotifier {
         if (_disposed) return;
         _readDelayFromParticipant(event.participant);
       })
+      // DataReceivedEvent covers both reliable and lossy user data packets
+      // (LiveKit SDK emits the same RoomEvent for either DataPacket kind).
       ..on<DataReceivedEvent>(_onDataReceived);
   }
 
@@ -532,10 +546,116 @@ class LiveKitService extends ChangeNotifier {
 
   void _setModeratedAudioDelayMs(int ms) {
     if (_delayNotifierDisposed) return;
+    // Round to 50 ms steps; ignore tiny measurement noise.
+    // NOTE: This only stores the *reported* audio delay for video sync math.
+    // It does NOT change the Python moderated-audio buffer.
     final clamped = ms.clamp(50, 5000);
-    if (moderatedAudioDelayMs.value != clamped) {
-      moderatedAudioDelayMs.value = clamped;
-      debugPrint('LiveKitService: moderated audio delay set to ${clamped}ms');
+    final rounded = ((clamped / 50).round() * 50).clamp(50, 5000);
+    final prev = moderatedAudioDelayMs.value;
+    if ((rounded - prev).abs() < videoDelayChangeThresholdMs &&
+        prev != kDefaultModeratedAudioDelayMs) {
+      if (_lastAppliedVideoDelayMs < 0) {
+        _applyViewerVideoPlayoutDelay(force: true);
+      }
+      return;
+    }
+    if (prev != rounded) {
+      moderatedAudioDelayMs.value = rounded;
+      debugPrint('LiveKitService: moderated audio delay set to ${rounded}ms');
+    }
+    // Video only — audio delay from the agent is unchanged.
+    _applyViewerVideoPlayoutDelay(force: true);
+    _armVideoPlayoutRetry();
+  }
+
+  /// Retry applying video playout delay for a short window after connect /
+  /// track subscribe — the RTCRtpReceiver can appear slightly later.
+  void _armVideoPlayoutRetry() {
+    if (!isViewer || !isWebVideoPlayoutDelaySupported) return;
+    _videoPlayoutRetryTimer?.cancel();
+    _videoPlayoutApplyAttempts = 0;
+    _videoPlayoutRetryTimer =
+        Timer.periodic(const Duration(milliseconds: 800), (timer) {
+      if (_disposed || !isViewer) {
+        timer.cancel();
+        return;
+      }
+      _videoPlayoutApplyAttempts += 1;
+      _applyViewerVideoPlayoutDelay(force: true);
+      // Stop once applied successfully a few times, or after ~12s.
+      if (_lastAppliedVideoDelayMs >= 0 && _videoPlayoutApplyAttempts >= 3) {
+        timer.cancel();
+      } else if (_videoPlayoutApplyAttempts >= 15) {
+        timer.cancel();
+        debugPrint(
+          'LiveKitService: video playout delay retries exhausted '
+          '(lastApplied=$_lastAppliedVideoDelayMs)',
+        );
+      }
+    });
+  }
+
+  /// Viewer-only: delay host *video* playout using browser RTCRtpReceiver
+  /// (`jitterBufferTarget` / `playoutDelayHint`) so lips match the already
+  /// delayed `cybersafe_moderated_audio`. Never touches host preview or
+  /// moderated audio. No-op on non-web platforms.
+  ///
+  /// Does NOT use RepaintBoundary / screenshots / Dart frame queues.
+  void _applyViewerVideoPlayoutDelay({bool force = false}) {
+    if (_disposed || !isViewer) return;
+    if (!isWebVideoPlayoutDelaySupported) return;
+
+    final audioMs = moderatedAudioDelayMs.value;
+    final effectiveMs = (audioMs + videoSyncOffsetMs).clamp(50, 4000);
+
+    // Skip re-applying for tiny effective-delay changes (unless forced).
+    if (!force &&
+        _lastAppliedVideoDelayMs >= 0 &&
+        (effectiveMs - _lastAppliedVideoDelayMs).abs() <
+            videoDelayChangeThresholdMs) {
+      return;
+    }
+
+    final room = _room;
+    if (room == null) return;
+
+    var applied = 0;
+    var missingReceiver = 0;
+    for (final participant in room.remoteParticipants.values) {
+      // Skip the ASR agent — only delay the host camera.
+      if (isAsrAgentIdentity(participant.identity)) continue;
+      for (final pub in participant.videoTrackPublications) {
+        if (pub.isScreenShare) continue;
+        final track = pub.track;
+        if (track == null) continue;
+        if (track.receiver == null) {
+          missingReceiver += 1;
+          continue;
+        }
+        final ok = applyRemoteVideoPlayoutDelayMs(
+          receiver: track.receiver,
+          delayMs: effectiveMs,
+        );
+        if (ok) applied += 1;
+      }
+    }
+
+    if (applied > 0) {
+      _lastAppliedVideoDelayMs = effectiveMs;
+      if ((effectiveMs - _lastLoggedEffectiveDelayMs).abs() >=
+              videoDelayChangeThresholdMs ||
+          _lastLoggedEffectiveDelayMs < 0) {
+        _lastLoggedEffectiveDelayMs = effectiveMs;
+        debugPrint(
+          'LiveViewerPage: effective video delay=$effectiveMs '
+          'audio=$audioMs offset=$videoSyncOffsetMs',
+        );
+      }
+    } else if (missingReceiver > 0) {
+      debugPrint(
+        'LiveKitService: video playout delay pending '
+        '(missingReceiver=$missingReceiver effectiveMs=$effectiveMs)',
+      );
     }
   }
 
@@ -558,57 +678,49 @@ class LiveKitService extends ChangeNotifier {
   void _onDataReceived(DataReceivedEvent event) {
     if (_disposed) return;
 
-    if (event.topic == kLiveSyncTopic) {
-      _onSyncData(event);
+    // Log every packet topic before filtering (sync must not block ASR).
+    final topic = (event.topic ?? '').trim();
+    debugPrint(
+      'LiveKitService: data packet received topic=$topic '
+      'bytes=${event.data.length}',
+    );
+
+    Map<String, dynamic>? map;
+    try {
+      final raw = utf8.decode(event.data, allowMalformed: true);
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        map = Map<String, dynamic>.from(decoded);
+      }
+    } catch (e) {
+      debugPrint('LiveKitService: data packet decode error: $e');
+      return;
+    }
+    if (map == null) return;
+
+    final type = map['type']?.toString().trim() ?? '';
+    // Prefer exact topic match; fall back to payload type when topic is missing
+    // (some SDK paths deliver UserPacket.payload without topic populated).
+    final isSync =
+        topic == kLiveSyncTopic || (topic.isEmpty && type == 'sync');
+    final isAsr = topic == kLiveAsrTopic || (topic.isEmpty && type == 'asr');
+
+    if (isSync) {
+      _applySyncMap(map);
+      // Do not prevent later ASR packets — sync handling ends here only for
+      // this packet.
       return;
     }
 
-    // Ignore unrelated topics (chat, etc.).
-    if (event.topic != kLiveAsrTopic) return;
-
-    try {
-      final raw = utf8.decode(event.data, allowMalformed: true);
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-
-      final map = Map<String, dynamic>.from(decoded);
-      final partial = map['partial_transcript']?.toString().trim() ?? '';
-      final finalTranscript = map['final_transcript']?.toString().trim() ?? '';
-      final chunkIndex = map['chunk_index'];
-
-      final String display;
-      if (partial.isNotEmpty) {
-        display = partial;
-      } else if (finalTranscript.isNotEmpty) {
-        display = _recentPhrase(finalTranscript);
-      } else {
-        return;
-      }
-
-      // Skip duplicate captions (same text / same chunk).
-      if (display == _lastCaptionDisplay) return;
-      if (chunkIndex is int &&
-          chunkIndex == _lastCaptionChunkIndex &&
-          display == captionText.value) {
-        return;
-      }
-
-      _lastCaptionDisplay = display;
-      if (chunkIndex is int) {
-        _lastCaptionChunkIndex = chunkIndex;
-      }
-      captionText.value = display;
-    } catch (e) {
-      debugPrint('LiveKitService: ASR caption parse error: $e');
+    if (!isAsr) {
+      return;
     }
+
+    _applyAsrCaptionMap(map);
   }
 
-  void _onSyncData(DataReceivedEvent event) {
+  void _applySyncMap(Map<String, dynamic> map) {
     try {
-      final raw = utf8.decode(event.data, allowMalformed: true);
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return;
-      final map = Map<String, dynamic>.from(decoded);
       final ms = map['moderated_audio_delay_ms'];
       if (ms is int) {
         _setModeratedAudioDelayMs(ms);
@@ -621,6 +733,118 @@ class LiveKitService extends ChangeNotifier {
     } catch (e) {
       debugPrint('LiveKitService: sync parse error: $e');
     }
+  }
+
+  void _applyAsrCaptionMap(Map<String, dynamic> map) {
+    try {
+      final censored = map['censored_transcript']?.toString().trim() ?? '';
+      final rawTranscript = map['raw_transcript']?.toString().trim() ?? '';
+      final partial = map['partial_transcript']?.toString().trim() ?? '';
+      final finalTranscript = map['final_transcript']?.toString().trim() ?? '';
+      final chunkIndex = _asInt(map['chunk_index']);
+
+      // Never clear the visible caption just because this chunk is empty.
+      if (censored.isEmpty &&
+          rawTranscript.isEmpty &&
+          partial.isEmpty &&
+          finalTranscript.isEmpty) {
+        return;
+      }
+
+      // Viewer priority: censored → partial → latest new final segment.
+      // Host: prefer raw for Stage 2 verification, then same fallbacks.
+      final String? display;
+      if (isViewer) {
+        if (censored.isNotEmpty) {
+          display = censored;
+        } else if (partial.isNotEmpty) {
+          display = partial;
+        } else if (finalTranscript.isNotEmpty) {
+          display = _latestNewFinalSegment(finalTranscript);
+        } else {
+          display = null;
+        }
+      } else {
+        if (rawTranscript.isNotEmpty) {
+          display = rawTranscript;
+        } else if (censored.isNotEmpty) {
+          display = censored;
+        } else if (partial.isNotEmpty) {
+          display = partial;
+        } else if (finalTranscript.isNotEmpty) {
+          display = _latestNewFinalSegment(finalTranscript);
+        } else {
+          display = null;
+        }
+      }
+
+      if (display == null || display.isEmpty) {
+        // Keep the most recent non-empty caption on screen.
+        return;
+      }
+
+      // Skip duplicate captions (same chunk / same text).
+      if (chunkIndex != null && chunkIndex == _lastCaptionChunkIndex) {
+        return;
+      }
+      if (display == _lastCaptionDisplay) return;
+
+      _lastCaptionDisplay = display;
+      if (chunkIndex != null) {
+        _lastCaptionChunkIndex = chunkIndex;
+      }
+      if (!_captionNotifierDisposed) {
+        captionText.value = display;
+      }
+      debugPrint('LiveKitService: caption updated text=$display');
+    } catch (e) {
+      debugPrint('LiveKitService: ASR caption parse error: $e');
+    }
+  }
+
+  static int? _asInt(Object? value) {
+    if (value is int) return value;
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value);
+    return null;
+  }
+
+  /// Return only newly appended final-transcript words when it grows.
+  String? _latestNewFinalSegment(String finalTranscript) {
+    final current = finalTranscript.trim();
+    if (current.isEmpty) return null;
+
+    final previous = _lastFinalTranscript;
+    _lastFinalTranscript = current;
+
+    if (previous.isEmpty) {
+      return _recentPhrase(current);
+    }
+    if (current == previous) {
+      return null;
+    }
+
+    final prevTokens =
+        previous.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+    final curTokens =
+        current.split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
+
+    var i = 0;
+    while (i < prevTokens.length &&
+        i < curTokens.length &&
+        prevTokens[i] == curTokens[i]) {
+      i++;
+    }
+    if (i < prevTokens.length) {
+      // Revised earlier words — only accept growth past previous token count.
+      if (curTokens.length > prevTokens.length) {
+        final grown = curTokens.sublist(prevTokens.length).join(' ').trim();
+        return grown.isEmpty ? null : grown;
+      }
+      return _recentPhrase(current);
+    }
+    final grown = curTokens.sublist(i).join(' ').trim();
+    return grown.isEmpty ? null : grown;
   }
 
   /// Prefer a short ending of the accumulated final transcript.
@@ -638,6 +862,7 @@ class LiveKitService extends ChangeNotifier {
   void _clearCaptions() {
     _lastCaptionChunkIndex = null;
     _lastCaptionDisplay = '';
+    _lastFinalTranscript = '';
     if (_captionNotifierDisposed) return;
     if (captionText.value.isNotEmpty) {
       captionText.value = '';
@@ -647,10 +872,20 @@ class LiveKitService extends ChangeNotifier {
   void _clearModeratedAudioState() {
     _moderatedWaitTimer?.cancel();
     _moderatedWaitTimer = null;
+    _videoPlayoutRetryTimer?.cancel();
+    _videoPlayoutRetryTimer = null;
+    _lastAppliedVideoDelayMs = -1;
+    _lastLoggedEffectiveDelayMs = -1;
+    _videoPlayoutApplyAttempts = 0;
     _sawModeratedTrack = false;
     _setModeratedAudioAvailable(false);
     _setModeratedAudioError(null);
-    _setModeratedAudioDelayMs(kDefaultModeratedAudioDelayMs);
+    // Reset stored measured delay for the next session only — does not touch
+    // the Python audio buffer.
+    if (!_delayNotifierDisposed &&
+        moderatedAudioDelayMs.value != kDefaultModeratedAudioDelayMs) {
+      moderatedAudioDelayMs.value = kDefaultModeratedAudioDelayMs;
+    }
   }
 
   void _onRoomChanged() {

@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:livekit_client/livekit_client.dart' hide ConnectionState;
 
+import '../config/live_stream_config.dart';
 import '../models/live_session_model.dart';
 import '../services/live_kit_service.dart';
 import '../services/live_session_service.dart';
@@ -28,6 +29,8 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   bool _joining = true;
   bool _hasRemoteVideo = false;
   bool _videoDelayReady = false;
+  bool? _lastLoggedDelayed;
+  int? _lastLoggedDelayMs;
   StreamSubscription<LiveSessionModel?>? _sessionSub;
   LiveKitService? _liveKit;
 
@@ -75,9 +78,13 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     if (!mounted || _leaving) return;
     final lk = _liveKit;
     if (lk == null) return;
-    setState(() {
-      _status = lk.status;
-      _hasRemoteVideo = lk.hasRemoteVideo;
+    // Defer setState so track/status updates never run during build.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _leaving || _liveKit != lk) return;
+      setState(() {
+        _status = lk.status;
+        _hasRemoteVideo = lk.hasRemoteVideo;
+      });
     });
   }
 
@@ -108,7 +115,6 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
         displayName: name,
       );
 
-      // Same room as host: live session document ID.
       await lk.connectAsViewer(
         roomName: _session.id,
         participantIdentity: user.uid,
@@ -171,23 +177,41 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     }
   }
 
+  bool get _isReconnecting {
+    // livekit ConnectionState is hidden to avoid clashing with Flutter's enum.
+    return _liveKit?.connectionState.name == 'reconnecting';
+  }
+
+  bool get _isConnectedWorking {
+    final lk = _liveKit;
+    if (lk == null || _joining) return false;
+    if (!lk.isConnected) return false;
+    if (_isReconnecting) return false;
+    if (lk.moderatedAudioError.value != null) return false;
+    return lk.moderatedAudioAvailable.value && _hasRemoteVideo;
+  }
+
   Widget _buildHostVideo({
     required VideoTrack track,
     required Duration delay,
     required bool useDelayed,
   }) {
     if (!useDelayed) {
-      // Do not keep a permanently delayed silent video when moderated audio is down.
       return VideoTrackRenderer(track, fit: VideoViewFit.cover);
     }
     return DelayedRemoteVideo(
       track: track,
       delay: delay,
       fit: VideoViewFit.cover,
+      targetFps: 15,
       onBufferReadyChanged: (ready) {
         if (!mounted || _leaving) return;
         if (_videoDelayReady == ready) return;
-        setState(() => _videoDelayReady = ready);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _leaving) return;
+          if (_videoDelayReady == ready) return;
+          setState(() => _videoDelayReady = ready);
+        });
       },
     );
   }
@@ -205,18 +229,14 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
             if (_joining)
               const Padding(
                 padding: EdgeInsets.only(bottom: 16),
-                child: CircularProgressIndicator(
-                  color: Colors.white,
-                ),
+                child: CircularProgressIndicator(color: Colors.white),
               ),
             Padding(
               padding: const EdgeInsets.all(24),
               child: Text(
-                _status,
+                _statusOverlayMessage() ?? 'Connecting…',
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white70,
-                ),
+                style: const TextStyle(color: Colors.white70),
               ),
             ),
           ],
@@ -273,6 +293,32 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     );
   }
 
+  String? _statusOverlayMessage() {
+    final lk = _liveKit;
+    if (_status.startsWith('Could not join') ||
+        _status.startsWith('Sign in')) {
+      return _status;
+    }
+    if (_joining || lk == null) return 'Connecting…';
+    if (_isReconnecting) return 'Reconnecting…';
+    final error = lk.moderatedAudioError.value;
+    if (error != null && error.isNotEmpty) {
+      return 'Moderated audio unavailable';
+    }
+    if (!lk.moderatedAudioAvailable.value &&
+        (remoteTracksPresent || _hasRemoteVideo)) {
+      return 'Preparing moderated audio…';
+    }
+    if (!_hasRemoteVideo && lk.isConnected) {
+      return 'Connecting…';
+    }
+    // Connected and working — no overlay.
+    return null;
+  }
+
+  bool get remoteTracksPresent =>
+      (_liveKit?.remoteVideoTracks.isNotEmpty ?? false);
+
   Widget _statusBanner(String message) {
     return Align(
       alignment: Alignment.topCenter,
@@ -309,8 +355,29 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
               return ValueListenableBuilder<int>(
                 valueListenable: lk.moderatedAudioDelayMs,
                 builder: (context, delayMs, _) {
-                  // Delayed video only when moderated audio + delay are available.
-                  final useDelayed = audioReady;
+                  final hasRemoteVideo = remoteTracks.isNotEmpty;
+                  final useDelayed = supportsDelayedViewerVideo &&
+                      audioReady &&
+                      delayMs > 0 &&
+                      hasRemoteVideo;
+
+                  final bool? prevDelayed = _lastLoggedDelayed;
+                  final int? prevMs = _lastLoggedDelayMs;
+                  if (useDelayed) {
+                    if (prevDelayed != true || prevMs != delayMs) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                        _lastLoggedDelayed = true;
+                        _lastLoggedDelayMs = delayMs;
+                      });
+                    }
+                  } else if (prevDelayed != false) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      if (!mounted) return;
+                      _lastLoggedDelayed = false;
+                    });
+                  }
+
                   if (!useDelayed && _videoDelayReady) {
                     WidgetsBinding.instance.addPostFrameCallback((_) {
                       if (mounted && _videoDelayReady) {
@@ -318,6 +385,7 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
                       }
                     });
                   }
+
                   return _buildVideoBody(
                     remoteTracks: remoteTracks,
                     delay: Duration(milliseconds: delayMs),
@@ -343,17 +411,23 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
               return ValueListenableBuilder<String?>(
                 valueListenable: lk.moderatedAudioError,
                 builder: (context, error, _) {
-                  if (audioReady && _videoDelayReady) {
+                  // No technical delay labels. Compact status only when needed.
+                  if (_isConnectedWorking) {
                     return const SizedBox.shrink();
                   }
+                  if (_isReconnecting) {
+                    return _statusBanner('Reconnecting…');
+                  }
                   if (error != null && error.isNotEmpty) {
-                    return _statusBanner(error);
+                    return _statusBanner('Moderated audio unavailable');
                   }
-                  if (!audioReady) {
-                    return _statusBanner('Synchronizing moderated stream…');
+                  if (!audioReady && remoteTracks.isNotEmpty) {
+                    return _statusBanner('Preparing moderated audio…');
                   }
-                  // Audio ready, video delay buffer still filling.
-                  return _statusBanner('Synchronizing moderated stream…');
+                  if (remoteTracks.isEmpty) {
+                    return _statusBanner('Connecting…');
+                  }
+                  return const SizedBox.shrink();
                 },
               );
             },
@@ -365,9 +439,7 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   @override
   Widget build(BuildContext context) {
     final remoteTracks = _liveKit?.remoteVideoTracks ?? const <VideoTrack>[];
-    final connectionLabel = _liveKit == null
-        ? _status
-        : '$_status · ${_liveKit!.connectionState.name}';
+    final viewerCount = _session.viewerCount;
 
     return PopScope(
       canPop: !_joining,
@@ -379,62 +451,74 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
       child: Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
-          title: Text(_session.title),
           backgroundColor: const Color(0xFF0F172A),
           foregroundColor: Colors.white,
+          elevation: 0,
           leading: IconButton(
             icon: const Icon(Icons.close),
+            tooltip: 'Leave',
             onPressed: _joining ? null : () => unawaited(_leave(pop: true)),
           ),
+          title: Text(
+            _session.hostName,
+            style: const TextStyle(
+              fontWeight: FontWeight.w700,
+              fontSize: 18,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626),
+                      borderRadius: BorderRadius.circular(5),
+                    ),
+                    child: const Text(
+                      'LIVE',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 11,
+                        letterSpacing: 0.4,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Icon(
+                    Icons.visibility_outlined,
+                    size: 16,
+                    color: Colors.white.withValues(alpha: 0.75),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '$viewerCount',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.85),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ),
         body: SafeArea(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                child: Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFDC2626),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: const Text(
-                        'LIVE',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 13,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Text(
-                        '${_session.hostName} · ${_session.viewerCount} watching',
-                        style: const TextStyle(color: Colors.white70),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  connectionLabel,
-                  style: const TextStyle(color: Colors.white60, fontSize: 13),
-                ),
-              ),
-              const SizedBox(height: 8),
               Expanded(
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(16),
                     child: ColoredBox(
@@ -445,16 +529,21 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.all(16),
-                child: OutlinedButton.icon(
-                  onPressed:
-                      _joining ? null : () => unawaited(_leave(pop: true)),
-                  icon: const Icon(Icons.logout),
-                  label: const Text('Leave live'),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white54),
-                    minimumSize: const Size.fromHeight(48),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                child: SizedBox(
+                  height: 42,
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        _joining ? null : () => unawaited(_leave(pop: true)),
+                    icon: const Icon(Icons.logout, size: 18),
+                    label: const Text('Leave live'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: const BorderSide(color: Colors.white38),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
                   ),
                 ),
               ),
