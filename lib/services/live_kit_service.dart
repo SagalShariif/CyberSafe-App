@@ -6,14 +6,21 @@ import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 
 import '../config/live_stream_config.dart';
+import '../models/live_moderation_warning.dart';
 import '../utils/web_video_playout_delay.dart';
 import 'bullying_service.dart';
 
 /// LiveKit data topic used by the Python ASR agent.
 const String kLiveAsrTopic = 'cybersafe.asr';
 
+/// Host-only bullying warning from the Python worker (Stage 4).
+const String kLiveModerationTopic = 'cybersafe.moderation';
+
 /// Sync metadata from the Python worker (measured moderated-audio delay).
 const String kLiveSyncTopic = 'cybersafe.sync';
+
+/// Cooldown for repeated identical host warnings (same content fingerprint).
+const Duration kModerationWarningCooldown = Duration(seconds: 5);
 
 /// Moderated audio track published by the Python worker (Stage 1+).
 const String kModeratedAudioTrackName = 'cybersafe_moderated_audio';
@@ -97,6 +104,12 @@ class LiveKitService extends ChangeNotifier {
   /// Latest caption line for host/viewer UI (updated from [kLiveAsrTopic] packets).
   final ValueNotifier<String> captionText = ValueNotifier<String>('');
 
+  /// Latest host-only moderation warning (null when none / cleared).
+  ///
+  /// Viewers never receive updates on this notifier.
+  final ValueNotifier<LiveModerationWarning?> moderationWarning =
+      ValueNotifier<LiveModerationWarning?>(null);
+
   /// True when the viewer is receiving [kModeratedAudioTrackName].
   final ValueNotifier<bool> moderatedAudioAvailable = ValueNotifier<bool>(false);
 
@@ -126,6 +139,7 @@ class LiveKitService extends ChangeNotifier {
   String _lastCaptionDisplay = '';
   String _lastFinalTranscript = '';
   bool _captionNotifierDisposed = false;
+  bool _warningNotifierDisposed = false;
   bool _moderatedNotifierDisposed = false;
   bool _delayNotifierDisposed = false;
   bool _errorNotifierDisposed = false;
@@ -133,6 +147,11 @@ class LiveKitService extends ChangeNotifier {
   bool _micNotifierDisposed = false;
   bool _viewersNotifierDisposed = false;
   String _role = '';
+  String _connectedRoomName = '';
+  String _localIdentity = '';
+  final Set<int> _warnedChunkIndexes = <int>{};
+  String? _lastWarningFingerprint;
+  DateTime? _lastWarningAt;
   bool _sawModeratedTrack = false;
   Timer? _moderatedWaitTimer;
   Timer? _videoPlayoutRetryTimer;
@@ -155,6 +174,7 @@ class LiveKitService extends ChangeNotifier {
   bool get isConnected => connectionState == ConnectionState.connected;
   String get role => _role;
   bool get isViewer => _role == 'viewer';
+  bool get isHost => _role == 'host';
 
   /// Local camera track for host preview (null for viewers / when camera off).
   VideoTrack? get localVideoTrack {
@@ -395,6 +415,9 @@ class LiveKitService extends ChangeNotifier {
     _connecting = true;
     _lastError = null;
     _role = role;
+    _connectedRoomName = roomName.trim();
+    _localIdentity = participantIdentity.trim();
+    _clearModerationWarning();
     _setModeratedAudioAvailable(false);
     _setStatus(publishMedia ? 'Requesting host token…' : 'Requesting viewer token…');
 
@@ -431,6 +454,15 @@ class LiveKitService extends ChangeNotifier {
 
       _room = room;
       _listener = listener;
+      final connectedName = (room.name ?? '').trim();
+      if (connectedName.isNotEmpty) {
+        _connectedRoomName = connectedName;
+      }
+      final connectedIdentity =
+          (room.localParticipant?.identity ?? '').trim();
+      if (connectedIdentity.isNotEmpty) {
+        _localIdentity = connectedIdentity;
+      }
       // Apply audio policy to tracks already present (agent may join first/last).
       await _applyAudioRoutingForRoom(room);
       _scanAgentDelayAttributes(room);
@@ -487,6 +519,7 @@ class LiveKitService extends ChangeNotifier {
         if (_disposed) return;
         final reason = event.reason?.name ?? 'unknown';
         _clearCaptions();
+        _clearModerationWarning();
         _clearModeratedAudioState();
         _clearHostCameraState();
         _clearHostMicrophoneState();
@@ -1155,6 +1188,8 @@ class LiveKitService extends ChangeNotifier {
     final isSync =
         topic == kLiveSyncTopic || (topic.isEmpty && type == 'sync');
     final isAsr = topic == kLiveAsrTopic || (topic.isEmpty && type == 'asr');
+    final isModeration = topic == kLiveModerationTopic ||
+        (topic.isEmpty && type == 'live_moderation_warning');
 
     if (isSync) {
       _applySyncMap(map);
@@ -1163,11 +1198,96 @@ class LiveKitService extends ChangeNotifier {
       return;
     }
 
+    if (isModeration) {
+      _applyModerationWarningMap(map);
+      return;
+    }
+
     if (!isAsr) {
       return;
     }
 
     _applyAsrCaptionMap(map);
+  }
+
+  void _applyModerationWarningMap(Map<String, dynamic> map) {
+    try {
+      // Viewers must never surface host warnings.
+      if (isViewer) {
+        return;
+      }
+
+      final warning = LiveModerationWarning.fromJson(map);
+      if (!warning.isBullying) {
+        return;
+      }
+      if (warning.chunkIndex < 0) {
+        return;
+      }
+      if (warning.rawTranscript.isEmpty) {
+        return;
+      }
+
+      final expectedRoom = _connectedRoomName.trim();
+      final packetRoom = warning.roomName.trim();
+      if (expectedRoom.isNotEmpty &&
+          packetRoom.isNotEmpty &&
+          packetRoom != expectedRoom) {
+        return;
+      }
+
+      final localId = (_room?.localParticipant?.identity ?? _localIdentity)
+          .trim();
+      final packetHost = warning.hostIdentity.trim();
+      if (localId.isNotEmpty &&
+          packetHost.isNotEmpty &&
+          packetHost != localId) {
+        return;
+      }
+
+      if (_warnedChunkIndexes.contains(warning.chunkIndex)) {
+        debugPrint(
+          'LiveKitService: duplicate warning ignored idx=${warning.chunkIndex}',
+        );
+        return;
+      }
+
+      final now = DateTime.now();
+      final fingerprint = warning.contentFingerprint;
+      // After dismiss/auto-hide, suppress identical content briefly. A new
+      // harmful chunk that arrives while a warning is visible still updates.
+      final identicalRecent = _lastWarningFingerprint == fingerprint &&
+          _lastWarningAt != null &&
+          now.difference(_lastWarningAt!) < kModerationWarningCooldown;
+      if (identicalRecent && moderationWarning.value == null) {
+        _warnedChunkIndexes.add(warning.chunkIndex);
+        debugPrint(
+          'LiveKitService: identical warning cooldown idx=${warning.chunkIndex}',
+        );
+        return;
+      }
+
+      _warnedChunkIndexes.add(warning.chunkIndex);
+      _lastWarningFingerprint = fingerprint;
+      _lastWarningAt = now;
+
+      debugPrint(
+        'LiveKitService: moderation warning received idx=${warning.chunkIndex}',
+      );
+      if (!_warningNotifierDisposed) {
+        moderationWarning.value = warning;
+      }
+    } catch (e) {
+      debugPrint('LiveKitService: moderation warning parse error: $e');
+    }
+  }
+
+  /// Host UI dismiss / auto-hide — clears the visible warning only.
+  void dismissModerationWarning() {
+    if (_warningNotifierDisposed) return;
+    if (moderationWarning.value != null) {
+      moderationWarning.value = null;
+    }
   }
 
   void _applySyncMap(Map<String, dynamic> map) {
@@ -1320,6 +1440,16 @@ class LiveKitService extends ChangeNotifier {
     }
   }
 
+  void _clearModerationWarning() {
+    _warnedChunkIndexes.clear();
+    _lastWarningFingerprint = null;
+    _lastWarningAt = null;
+    if (_warningNotifierDisposed) return;
+    if (moderationWarning.value != null) {
+      moderationWarning.value = null;
+    }
+  }
+
   void _clearModeratedAudioState() {
     _moderatedWaitTimer?.cancel();
     _moderatedWaitTimer = null;
@@ -1363,10 +1493,13 @@ class LiveKitService extends ChangeNotifier {
     _room = null;
     _listener = null;
     _clearCaptions();
+    _clearModerationWarning();
     _clearModeratedAudioState();
     _clearHostCameraState();
     _clearHostMicrophoneState();
     _clearConnectedViewers();
+    _connectedRoomName = '';
+    _localIdentity = '';
 
     if (room != null) {
       room.removeListener(_onRoomChanged);
@@ -1404,11 +1537,13 @@ class LiveKitService extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _clearCaptions();
+    _clearModerationWarning();
     _clearModeratedAudioState();
     _clearHostCameraState();
     _clearHostMicrophoneState();
     _clearConnectedViewers();
     _captionNotifierDisposed = true;
+    _warningNotifierDisposed = true;
     _moderatedNotifierDisposed = true;
     _delayNotifierDisposed = true;
     _errorNotifierDisposed = true;
@@ -1416,6 +1551,7 @@ class LiveKitService extends ChangeNotifier {
     _micNotifierDisposed = true;
     _viewersNotifierDisposed = true;
     captionText.dispose();
+    moderationWarning.dispose();
     moderatedAudioAvailable.dispose();
     moderatedAudioError.dispose();
     moderatedAudioDelayMs.dispose();

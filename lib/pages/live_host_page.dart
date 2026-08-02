@@ -13,6 +13,7 @@ import '../services/user_service.dart';
 import '../utils/media_helpers.dart';
 import '../widgets/live_camera_off_placeholder.dart';
 import '../widgets/live_caption_overlay.dart';
+import '../widgets/live_host_warning_overlay.dart';
 
 /// Host screen: LiveKit publish (camera + mic) with local preview.
 class LiveHostPage extends StatefulWidget {
@@ -752,7 +753,15 @@ class _LiveHostPageState extends State<LiveHostPage> {
                 child: _buildTopOverlay(),
               ),
 
-              // Raw captions (host warnings added later) — listens separately.
+              // Stage 4: host-only bullying warning (does not cover controls).
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: LiveHostWarningOverlay(liveKit: _liveKit),
+              ),
+
+              // Raw captions — listens separately from the warning card.
               Positioned.fill(
                 child: LiveCaptionLayer(
                   captionListenable: _liveKit?.captionText,
