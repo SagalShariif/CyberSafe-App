@@ -18,11 +18,39 @@ const String kLiveSyncTopic = 'cybersafe.sync';
 /// Moderated audio track published by the Python worker (Stage 1+).
 const String kModeratedAudioTrackName = 'cybersafe_moderated_audio';
 
+/// Moderated video track name (if/when published by the worker).
+/// Never treat this as the host camera preview track.
+const String kModeratedVideoTrackName = 'cybersafe_moderated_video';
+
 /// Identity prefix for the Python ASR / moderation agent participant.
 const String kAsrAgentIdentityPrefix = 'cybersafe-asr-agent';
 
 /// Default viewer video delay while waiting for a measured value from the agent.
 const int kDefaultModeratedAudioDelayMs = 1500;
+
+/// Lightweight viewer entry for the host "Viewers" list (LiveKit room only).
+class LiveViewerInfo {
+  final String identity;
+  final String displayName;
+  final String? photoUrl;
+
+  const LiveViewerInfo({
+    required this.identity,
+    required this.displayName,
+    this.photoUrl,
+  });
+
+  @override
+  bool operator ==(Object other) {
+    return other is LiveViewerInfo &&
+        other.identity == identity &&
+        other.displayName == displayName &&
+        other.photoUrl == photoUrl;
+  }
+
+  @override
+  int get hashCode => Object.hash(identity, displayName, photoUrl);
+}
 
 /// Temporary LiveKit participant credentials from FastAPI `POST /live/token`.
 ///
@@ -79,6 +107,21 @@ class LiveKitService extends ChangeNotifier {
   final ValueNotifier<int> moderatedAudioDelayMs =
       ValueNotifier<int>(kDefaultModeratedAudioDelayMs);
 
+  /// True when an unmuted, subscribed host camera track is ready to render.
+  final ValueNotifier<bool> hostCameraAvailable = ValueNotifier<bool>(false);
+
+  /// True when the host camera publication exists but is muted / camera-off.
+  final ValueNotifier<bool> hostCameraMuted = ValueNotifier<bool>(false);
+
+  /// True when the real host microphone publication is muted / unavailable.
+  ///
+  /// Never reflects [kModeratedAudioTrackName] or the ASR agent.
+  final ValueNotifier<bool> hostMicrophoneMuted = ValueNotifier<bool>(false);
+
+  /// Real human viewers currently connected (excludes host / ASR agent / workers).
+  final ValueNotifier<List<LiveViewerInfo>> connectedViewers =
+      ValueNotifier<List<LiveViewerInfo>>(const <LiveViewerInfo>[]);
+
   int? _lastCaptionChunkIndex;
   String _lastCaptionDisplay = '';
   String _lastFinalTranscript = '';
@@ -86,6 +129,9 @@ class LiveKitService extends ChangeNotifier {
   bool _moderatedNotifierDisposed = false;
   bool _delayNotifierDisposed = false;
   bool _errorNotifierDisposed = false;
+  bool _cameraNotifierDisposed = false;
+  bool _micNotifierDisposed = false;
+  bool _viewersNotifierDisposed = false;
   String _role = '';
   bool _sawModeratedTrack = false;
   Timer? _moderatedWaitTimer;
@@ -93,6 +139,12 @@ class LiveKitService extends ChangeNotifier {
   int _lastAppliedVideoDelayMs = -1;
   int _lastLoggedEffectiveDelayMs = -1;
   int _videoPlayoutApplyAttempts = 0;
+  String? _activeHostCameraSid;
+  bool _lastHostCameraMuted = false;
+  bool _lastHostCameraAvailable = false;
+  bool _lastHostMicrophoneMuted = false;
+  bool _sawHostMicrophonePublication = false;
+  Set<String> _knownViewerIdentities = <String>{};
 
   Room? get room => _room;
   ConnectionState get connectionState =>
@@ -104,62 +156,52 @@ class LiveKitService extends ChangeNotifier {
   String get role => _role;
   bool get isViewer => _role == 'viewer';
 
-  /// Local camera track for host preview (null for viewers).
+  /// Local camera track for host preview (null for viewers / when camera off).
   VideoTrack? get localVideoTrack {
-    final pubs = _room?.localParticipant?.videoTrackPublications;
-    if (pubs == null) return null;
-    for (final pub in pubs) {
-      if (!pub.isScreenShare && pub.track != null) {
-        return pub.track;
+    final local = _room?.localParticipant;
+    if (local == null) return null;
+    for (final pub in local.videoTrackPublications) {
+      if (!isHostCameraPublication(local, pub)) continue;
+      if (pub.muted) continue;
+      final track = pub.track;
+      if (track is VideoTrack) return track;
+    }
+    return null;
+  }
+
+  /// Active unmuted host camera tracks currently subscribed in the room.
+  ///
+  /// Muted / unpublished / agent / moderated-video tracks are excluded so the
+  /// viewer never keeps a stale last-frame renderer.
+  List<VideoTrack> get remoteVideoTracks {
+    final tracks = <VideoTrack>[];
+    final active = activeHostCameraTrack;
+    if (active != null) tracks.add(active);
+    return tracks;
+  }
+
+  /// Active unmuted host camera track for viewers (null when camera is off).
+  VideoTrack? get activeHostCameraTrack {
+    final remotes = _room?.remoteParticipants.values;
+    if (remotes == null) return null;
+    for (final participant in remotes) {
+      for (final pub in participant.videoTrackPublications) {
+        if (!isHostCameraPublication(participant, pub)) continue;
+        if (pub.muted || !pub.subscribed) continue;
+        final track = pub.track;
+        if (track is VideoTrack) return track;
       }
     }
     return null;
   }
 
-  /// All remote camera tracks currently subscribed in the room.
-  List<VideoTrack> get remoteVideoTracks {
-    final tracks = <VideoTrack>[];
-    final remotes = _room?.remoteParticipants.values;
-    if (remotes == null) return tracks;
-
-    // Prefer unmuted tracks first, then any remaining subscribed tracks.
-    for (final participant in remotes) {
-      for (final pub in participant.videoTrackPublications) {
-        if (!pub.isScreenShare && pub.track != null && !pub.muted) {
-          tracks.add(pub.track!);
-        }
-      }
-    }
-    for (final participant in remotes) {
-      for (final pub in participant.videoTrackPublications) {
-        final track = pub.track;
-        if (!pub.isScreenShare && track != null && !tracks.contains(track)) {
-          tracks.add(track);
-        }
-      }
-    }
-    return tracks;
-  }
-
   /// First remote camera track (host video for viewers).
-  VideoTrack? get remoteVideoTrack {
-    final tracks = remoteVideoTracks;
-    return tracks.isEmpty ? null : tracks.first;
-  }
+  VideoTrack? get remoteVideoTrack => activeHostCameraTrack;
 
-  bool get hasRemoteVideo => remoteVideoTracks.isNotEmpty;
+  bool get hasRemoteVideo => activeHostCameraTrack != null;
 
-  /// Remote human viewers currently connected (excludes the ASR agent).
-  int get connectedViewerCount {
-    final remotes = _room?.remoteParticipants.values;
-    if (remotes == null) return 0;
-    var count = 0;
-    for (final p in remotes) {
-      if (p.identity.startsWith(kAsrAgentIdentityPrefix)) continue;
-      count++;
-    }
-    return count;
-  }
+  /// Remote human viewers currently connected (excludes host / ASR agent / workers).
+  int get connectedViewerCount => connectedViewers.value.length;
 
   static bool isAsrAgentIdentity(String identity) =>
       identity.startsWith(kAsrAgentIdentityPrefix);
@@ -167,6 +209,97 @@ class LiveKitService extends ChangeNotifier {
   static bool isModeratedAudioPublication(RemoteTrackPublication publication) =>
       publication.kind == TrackType.AUDIO &&
       publication.name == kModeratedAudioTrackName;
+
+  /// True for ASR agent / backend worker participants (never shown as viewers).
+  static bool isAgentOrWorkerParticipant(Participant participant) {
+    if (isAsrAgentIdentity(participant.identity)) return true;
+    if (participant.kind == ParticipantKind.AGENT) return true;
+    final role = (participant.attributes['role'] ?? '').toLowerCase();
+    if (role == 'asr_agent' || role == 'agent' || role == 'worker') {
+      return true;
+    }
+    return false;
+  }
+
+  /// True when [participant] is a real human viewer (not host / agent / worker).
+  static bool isHumanViewerParticipant(Participant participant) {
+    if (isAgentOrWorkerParticipant(participant)) return false;
+    final role = (participant.attributes['role'] ?? '').toLowerCase();
+    if (role == 'host') return false;
+    // Prefer explicit viewer role; accept untagged remotes that are not agents.
+    return role == 'viewer' || role.isEmpty;
+  }
+
+  /// True for the real host microphone (not agent / moderated / screenshare audio).
+  static bool isHostMicrophonePublication(
+    Participant participant,
+    TrackPublication publication,
+  ) {
+    if (isAgentOrWorkerParticipant(participant)) return false;
+    final role = (participant.attributes['role'] ?? '').toLowerCase();
+    if (role == 'viewer') return false;
+    if (publication.kind != TrackType.AUDIO) return false;
+    if (publication.name == kModeratedAudioTrackName) return false;
+    if (publication.isScreenShare) return false;
+    final source = publication.source;
+    if (source == TrackSource.screenShareAudio ||
+        source == TrackSource.screenShareVideo ||
+        source == TrackSource.camera) {
+      return false;
+    }
+    return source == TrackSource.microphone || source == TrackSource.unknown;
+  }
+
+  /// True for the real host camera publication (not agent / moderated / screenshare).
+  static bool isHostCameraPublication(
+    Participant participant,
+    TrackPublication publication,
+  ) {
+    if (isAsrAgentIdentity(participant.identity)) return false;
+    if (isAgentOrWorkerParticipant(participant)) return false;
+    if (publication.kind != TrackType.VIDEO) return false;
+    if (publication.isScreenShare) return false;
+    final name = publication.name;
+    if (name == kModeratedVideoTrackName || name == kModeratedAudioTrackName) {
+      return false;
+    }
+    final source = publication.source;
+    if (source == TrackSource.screenShareVideo ||
+        source == TrackSource.screenShareAudio ||
+        source == TrackSource.microphone) {
+      return false;
+    }
+    // Prefer camera; unknown is accepted on some platforms.
+    return source == TrackSource.camera || source == TrackSource.unknown;
+  }
+
+  /// Best-effort photo URL from LiveKit metadata/attributes (no Firestore).
+  static String? photoUrlFromParticipant(Participant participant) {
+    final fromAttr = participant.attributes['photoUrl'] ??
+        participant.attributes['profileImageUrl'];
+    if (fromAttr != null && fromAttr.trim().isNotEmpty) {
+      return fromAttr.trim();
+    }
+    final meta = participant.metadata?.trim();
+    if (meta == null || meta.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(meta);
+      if (decoded is Map) {
+        final url = decoded['photoUrl'] ?? decoded['profileImageUrl'];
+        if (url is String && url.trim().isNotEmpty) return url.trim();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static LiveViewerInfo viewerInfoFromParticipant(Participant participant) {
+    final name = participant.name.trim();
+    return LiveViewerInfo(
+      identity: participant.identity,
+      displayName: name.isNotEmpty ? name : participant.identity,
+      photoUrl: photoUrlFromParticipant(participant),
+    );
+  }
 
   /// Requests a temporary participant token from FastAPI.
   ///
@@ -327,6 +460,9 @@ class LiveKitService extends ChangeNotifier {
         );
         _armModeratedAudioWaitTimer();
       }
+      _refreshHostCameraState();
+      _refreshHostMicrophoneState();
+      _refreshConnectedViewers();
       _notify();
     } catch (e) {
       _lastError = e;
@@ -352,6 +488,9 @@ class LiveKitService extends ChangeNotifier {
         final reason = event.reason?.name ?? 'unknown';
         _clearCaptions();
         _clearModeratedAudioState();
+        _clearHostCameraState();
+        _clearHostMicrophoneState();
+        _clearConnectedViewers();
         _setStatus('Disconnected ($reason)');
         _notify();
       })
@@ -379,14 +518,18 @@ class LiveKitService extends ChangeNotifier {
           }
           unawaited(_routeRemoteAudio(event.publication, event.participant));
         }
-        if (event.track.kind == TrackType.VIDEO) {
-          _setStatus('Watching host');
-          // Align host camera playout with moderated-audio delay (Web only).
-          // Force re-apply — transceiver may have just become ready.
-          _lastAppliedVideoDelayMs = -1;
-          _applyViewerVideoPlayoutDelay(force: true);
-          _armVideoPlayoutRetry();
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host camera subscribed');
+          if (!event.publication.muted) {
+            _setStatus('Watching host');
+            // Align host camera playout with moderated-audio delay (Web only).
+            _lastAppliedVideoDelayMs = -1;
+            _applyViewerVideoPlayoutDelay(force: true);
+            _armVideoPlayoutRetry();
+          }
         }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
         _notify();
       })
       ..on<TrackUnsubscribedEvent>((event) {
@@ -401,6 +544,80 @@ class LiveKitService extends ChangeNotifier {
             _setModeratedAudioError('Moderated audio unavailable');
           }
         }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<TrackPublishedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint(
+            'LiveKitService: host camera published '
+            'sid=${event.publication.sid}',
+          );
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<TrackUnpublishedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host camera unpublished');
+        }
+        if (isHostMicrophonePublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host microphone unpublished');
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<LocalTrackPublishedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint(
+            'LiveKitService: host camera published '
+            'sid=${event.publication.sid}',
+          );
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<LocalTrackUnpublishedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host camera unpublished');
+        }
+        if (isHostMicrophonePublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host microphone unpublished');
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<TrackMutedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host camera muted');
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _notify();
+      })
+      ..on<TrackUnmutedEvent>((event) {
+        if (_disposed) return;
+        if (isHostCameraPublication(event.participant, event.publication)) {
+          debugPrint('LiveKitService: host camera unmuted');
+          if (isViewer && !event.publication.muted) {
+            _setStatus('Watching host');
+            _lastAppliedVideoDelayMs = -1;
+            _applyViewerVideoPlayoutDelay(force: true);
+            _armVideoPlayoutRetry();
+          }
+        }
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
         _notify();
       })
       ..on<ParticipantConnectedEvent>((event) {
@@ -409,6 +626,9 @@ class LiveKitService extends ChangeNotifier {
           'LiveKitService: participant joined ${event.participant.identity}',
         );
         _readDelayFromParticipant(event.participant);
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _refreshConnectedViewers();
         _notify();
       })
       ..on<ParticipantDisconnectedEvent>((event) {
@@ -416,15 +636,246 @@ class LiveKitService extends ChangeNotifier {
         debugPrint(
           'LiveKitService: participant left ${event.participant.identity}',
         );
+        _refreshHostCameraState();
+        _refreshHostMicrophoneState();
+        _refreshConnectedViewers();
+        _notify();
+      })
+      ..on<ParticipantNameUpdatedEvent>((event) {
+        if (_disposed) return;
+        _refreshConnectedViewers();
+        _notify();
+      })
+      ..on<ParticipantMetadataUpdatedEvent>((event) {
+        if (_disposed) return;
+        _refreshConnectedViewers();
         _notify();
       })
       ..on<ParticipantAttributesChanged>((event) {
         if (_disposed) return;
         _readDelayFromParticipant(event.participant);
+        _refreshConnectedViewers();
+        _refreshHostMicrophoneState();
+        _notify();
       })
       // DataReceivedEvent covers both reliable and lossy user data packets
       // (LiveKit SDK emits the same RoomEvent for either DataPacket kind).
       ..on<DataReceivedEvent>(_onDataReceived);
+
+    // Initial scan after listeners attach (tracks may already be present).
+    _refreshHostCameraState();
+    _refreshHostMicrophoneState();
+    _refreshConnectedViewers();
+  }
+
+  /// Recomputes [hostCameraAvailable] / [hostCameraMuted] from room publications.
+  ///
+  /// `setCameraEnabled(false)` mutes the existing publication (does not always
+  /// unpublish). Viewers must drop the active track so the last frame is not kept.
+  void _refreshHostCameraState() {
+    if (_disposed || _cameraNotifierDisposed) return;
+
+    var sawMutedHostCamera = false;
+    VideoTrack? activeTrack;
+
+    void consider(Participant participant, TrackPublication publication) {
+      if (!isHostCameraPublication(participant, publication)) return;
+      if (publication.muted) {
+        sawMutedHostCamera = true;
+        return;
+      }
+      if (!publication.subscribed) return;
+      final track = publication.track;
+      if (track is VideoTrack) {
+        activeTrack ??= track;
+      }
+    }
+
+    final remotes = _room?.remoteParticipants.values;
+    if (remotes != null) {
+      for (final participant in remotes) {
+        for (final pub in participant.videoTrackPublications) {
+          consider(participant, pub);
+        }
+      }
+    }
+
+    final local = _room?.localParticipant;
+    if (local != null) {
+      for (final pub in local.videoTrackPublications) {
+        consider(local, pub);
+      }
+      // Host-side camera-off via setCameraEnabled(false).
+      if (!isViewer && !local.isCameraEnabled()) {
+        sawMutedHostCamera = true;
+        activeTrack = null;
+      }
+    }
+
+    final available = activeTrack != null;
+    // Camera-off = muted publication (setCameraEnabled(false)), not "still connecting".
+    final muted = !available && sawMutedHostCamera;
+    final sid = activeTrack?.sid;
+
+    if (available != _lastHostCameraAvailable ||
+        muted != _lastHostCameraMuted ||
+        sid != _activeHostCameraSid) {
+      _lastHostCameraAvailable = available;
+      _lastHostCameraMuted = muted;
+      _activeHostCameraSid = sid;
+      hostCameraAvailable.value = available;
+      hostCameraMuted.value = muted;
+    }
+  }
+
+  void _clearHostCameraState() {
+    _activeHostCameraSid = null;
+    _lastHostCameraMuted = false;
+    _lastHostCameraAvailable = false;
+    if (_cameraNotifierDisposed) return;
+    if (hostCameraAvailable.value) hostCameraAvailable.value = false;
+    if (hostCameraMuted.value) hostCameraMuted.value = false;
+  }
+
+  /// Recomputes [hostMicrophoneMuted] from the real host mic publication only.
+  ///
+  /// Does not mute/disable [kModeratedAudioTrackName]. Ignores agent audio and
+  /// brief subscribe gaps before a host mic has ever been observed.
+  void _refreshHostMicrophoneState() {
+    if (_disposed || _micNotifierDisposed) return;
+
+    var sawMutedHostMic = false;
+    var sawActiveHostMic = false;
+    var sawPendingHostMic = false;
+    var hasHostMicPublication = false;
+
+    void consider(Participant participant, TrackPublication publication) {
+      if (!isHostMicrophonePublication(participant, publication)) return;
+      _sawHostMicrophonePublication = true;
+      hasHostMicPublication = true;
+      if (publication.muted) {
+        sawMutedHostMic = true;
+        return;
+      }
+      // Remote: wait for subscribe — do not flash muted on transient gaps.
+      if (publication is RemoteTrackPublication && !publication.subscribed) {
+        sawPendingHostMic = true;
+        return;
+      }
+      sawActiveHostMic = true;
+    }
+
+    final remotes = _room?.remoteParticipants.values;
+    if (remotes != null) {
+      for (final participant in remotes) {
+        for (final pub in participant.audioTrackPublications) {
+          consider(participant, pub);
+        }
+      }
+    }
+
+    final local = _room?.localParticipant;
+    if (local != null) {
+      for (final pub in local.audioTrackPublications) {
+        consider(local, pub);
+      }
+      // Host-side mute via setMicrophoneEnabled(false).
+      if (!isViewer && !local.isMicrophoneEnabled()) {
+        _sawHostMicrophonePublication = true;
+        sawMutedHostMic = true;
+        sawActiveHostMic = false;
+        hasHostMicPublication = true;
+      }
+    }
+
+    final bool muted;
+    if (sawActiveHostMic) {
+      muted = false;
+    } else if (sawMutedHostMic ||
+        (_sawHostMicrophonePublication && !hasHostMicPublication)) {
+      // Explicit mute, or host mic unpublished after we had seen it.
+      muted = true;
+    } else if (sawPendingHostMic) {
+      // Keep prior state during short subscribe jitter.
+      muted = _lastHostMicrophoneMuted;
+    } else {
+      muted = false;
+    }
+
+    if (muted != _lastHostMicrophoneMuted) {
+      _lastHostMicrophoneMuted = muted;
+      hostMicrophoneMuted.value = muted;
+      if (muted) {
+        debugPrint('LiveKitService: host microphone muted');
+      } else {
+        debugPrint('LiveKitService: host microphone unmuted');
+      }
+    }
+  }
+
+  void _clearHostMicrophoneState() {
+    _sawHostMicrophonePublication = false;
+    _lastHostMicrophoneMuted = false;
+    if (_micNotifierDisposed) return;
+    if (hostMicrophoneMuted.value) hostMicrophoneMuted.value = false;
+  }
+
+  /// Rebuilds [connectedViewers] from LiveKit remotes (host page source of truth).
+  void _refreshConnectedViewers() {
+    if (_disposed || _viewersNotifierDisposed) return;
+
+    final remotes = _room?.remoteParticipants.values;
+    final next = <LiveViewerInfo>[];
+    if (remotes != null) {
+      for (final participant in remotes) {
+        if (!isHumanViewerParticipant(participant)) continue;
+        // On a viewer client, skip the local user's own identity if mirrored.
+        final localId = _room?.localParticipant?.identity;
+        if (localId != null && participant.identity == localId) continue;
+        // When role is empty, exclude anyone publishing a host camera (host).
+        final role = (participant.attributes['role'] ?? '').toLowerCase();
+        if (role.isEmpty) {
+          final looksLikeHost = participant.videoTrackPublications.any(
+            (pub) => isHostCameraPublication(participant, pub),
+          );
+          if (looksLikeHost) continue;
+        }
+        next.add(viewerInfoFromParticipant(participant));
+      }
+    }
+    next.sort((a, b) => a.displayName.toLowerCase().compareTo(
+          b.displayName.toLowerCase(),
+        ));
+
+    final nextIds = next.map((v) => v.identity).toSet();
+    for (final id in nextIds.difference(_knownViewerIdentities)) {
+      debugPrint('LiveKitService: viewer joined identity=$id');
+    }
+    for (final id in _knownViewerIdentities.difference(nextIds)) {
+      debugPrint('LiveKitService: viewer left identity=$id');
+    }
+    _knownViewerIdentities = nextIds;
+
+    final prev = connectedViewers.value;
+    if (prev.length == next.length) {
+      var same = true;
+      for (var i = 0; i < next.length; i++) {
+        if (prev[i] != next[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    connectedViewers.value = List<LiveViewerInfo>.unmodifiable(next);
+  }
+
+  void _clearConnectedViewers() {
+    _knownViewerIdentities = <String>{};
+    if (_viewersNotifierDisposed) return;
+    if (connectedViewers.value.isNotEmpty) {
+      connectedViewers.value = const <LiveViewerInfo>[];
+    }
   }
 
   /// Stage 1 audio policy:
@@ -890,6 +1341,9 @@ class LiveKitService extends ChangeNotifier {
 
   void _onRoomChanged() {
     if (_disposed) return;
+    _refreshHostCameraState();
+    _refreshHostMicrophoneState();
+    _refreshConnectedViewers();
     _notify();
   }
 
@@ -910,6 +1364,9 @@ class LiveKitService extends ChangeNotifier {
     _listener = null;
     _clearCaptions();
     _clearModeratedAudioState();
+    _clearHostCameraState();
+    _clearHostMicrophoneState();
+    _clearConnectedViewers();
 
     if (room != null) {
       room.removeListener(_onRoomChanged);
@@ -948,14 +1405,24 @@ class LiveKitService extends ChangeNotifier {
     _disposed = true;
     _clearCaptions();
     _clearModeratedAudioState();
+    _clearHostCameraState();
+    _clearHostMicrophoneState();
+    _clearConnectedViewers();
     _captionNotifierDisposed = true;
     _moderatedNotifierDisposed = true;
     _delayNotifierDisposed = true;
     _errorNotifierDisposed = true;
+    _cameraNotifierDisposed = true;
+    _micNotifierDisposed = true;
+    _viewersNotifierDisposed = true;
     captionText.dispose();
     moderatedAudioAvailable.dispose();
     moderatedAudioError.dispose();
     moderatedAudioDelayMs.dispose();
+    hostCameraAvailable.dispose();
+    hostCameraMuted.dispose();
+    hostMicrophoneMuted.dispose();
+    connectedViewers.dispose();
     unawaited(disconnect());
     super.dispose();
   }

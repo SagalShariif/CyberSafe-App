@@ -46,8 +46,13 @@ class LiveCaptionOverlay extends StatelessWidget {
 /// Listens to [LiveKitService.captionText] and paints [LiveCaptionOverlay].
 class LiveCaptionLayer extends StatelessWidget {
   final ValueNotifier<String>? captionListenable;
+  final EdgeInsetsGeometry padding;
 
-  const LiveCaptionLayer({super.key, required this.captionListenable});
+  const LiveCaptionLayer({
+    super.key,
+    required this.captionListenable,
+    this.padding = const EdgeInsets.fromLTRB(16, 0, 16, 20),
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -59,7 +64,7 @@ class LiveCaptionLayer extends StatelessWidget {
       builder: (context, value, _) {
         if (value.trim().isEmpty) return const SizedBox.shrink();
         return Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+          padding: padding,
           child: LiveCaptionOverlay(text: value),
         );
       },
