@@ -85,148 +85,157 @@ class SideBar extends StatelessWidget {
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.only(bottom: 12),
-                child: Column(
-                  children: [
-                    SidebarItem(
-                      icon: Icons.home,
-                      title: "Feed",
-                      route: "/feed",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    SidebarItem(
-                      icon: Icons.add_box_outlined,
-                      title: "Create Post",
-                      route: "/create-post",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    if (userId == null)
-                      SidebarItem(
-                        icon: Icons.message_outlined,
-                        title: "Messages",
-                        route: "/messages",
-                        activeRoute: activeRoute,
-                        inDrawer: inDrawer,
-                      )
-                    else
-                      StreamBuilder<int>(
-                        stream: ChatService.totalUnreadStream(userId),
-                        builder: (context, snap) => SidebarItem(
-                          icon: Icons.message_outlined,
-                          title: "Messages",
-                          route: "/messages",
+                child: StreamBuilder<bool>(
+                  stream: userId == null
+                      ? Stream.value(false)
+                      : AdminService.isAdminStream(userId),
+                  builder: (context, adminSnap) {
+                    final isAdmin = adminSnap.data == true;
+
+                    // Admin sidebar: Feed, Admin Dashboard, Profile only.
+                    // Settings + Logout remain in the footer for everyone.
+                    if (isAdmin) {
+                      return Column(
+                        children: [
+                          SidebarItem(
+                            icon: Icons.home,
+                            title: "Feed",
+                            route: "/feed",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          ),
+                          SidebarItem(
+                            icon: Icons.admin_panel_settings_outlined,
+                            title: "Admin Dashboard",
+                            route: "/admin",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          ),
+                          SidebarItem(
+                            icon: Icons.person_outline,
+                            title: "Profile",
+                            route: "/profile",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          ),
+                        ],
+                      );
+                    }
+
+                    // Normal-user sidebar — unchanged item set.
+                    return Column(
+                      children: [
+                        SidebarItem(
+                          icon: Icons.home,
+                          title: "Feed",
+                          route: "/feed",
                           activeRoute: activeRoute,
                           inDrawer: inDrawer,
-                          badgeCount: snap.data,
                         ),
-                      ),
-                    if (userId == null)
-                      SidebarItem(
-                        icon: Icons.notifications_outlined,
-                        title: "Notifications",
-                        route: "/notifications",
-                        activeRoute: activeRoute,
-                        inDrawer: inDrawer,
-                      )
-                    else
-                      StreamBuilder<int>(
-                        stream: NotificationService.unreadCountStream(userId),
-                        builder: (context, snap) => SidebarItem(
-                          icon: Icons.notifications_outlined,
-                          title: "Notifications",
-                          route: "/notifications",
+                        SidebarItem(
+                          icon: Icons.add_box_outlined,
+                          title: "Create Post",
+                          route: "/create-post",
                           activeRoute: activeRoute,
                           inDrawer: inDrawer,
-                          badgeCount: snap.data,
                         ),
-                      ),
-                    if (userId == null)
-                      SidebarItem(
-                        icon: Icons.person_add_alt_1_outlined,
-                        title: "Friend Requests",
-                        route: "/friend-requests",
-                        activeRoute: activeRoute,
-                        inDrawer: inDrawer,
-                      )
-                    else
-                      StreamBuilder<int>(
-                        stream:
-                            FriendRequestService.pendingIncomingCountStream(
-                          userId,
-                        ),
-                        builder: (context, snap) {
-                          final count = snap.hasError ? 0 : (snap.data ?? 0);
-                          return SidebarItem(
+                        if (userId == null)
+                          SidebarItem(
+                            icon: Icons.message_outlined,
+                            title: "Messages",
+                            route: "/messages",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          )
+                        else
+                          StreamBuilder<int>(
+                            stream: ChatService.totalUnreadStream(userId),
+                            builder: (context, snap) => SidebarItem(
+                              icon: Icons.message_outlined,
+                              title: "Messages",
+                              route: "/messages",
+                              activeRoute: activeRoute,
+                              inDrawer: inDrawer,
+                              badgeCount: snap.data,
+                            ),
+                          ),
+                        if (userId == null)
+                          SidebarItem(
+                            icon: Icons.notifications_outlined,
+                            title: "Notifications",
+                            route: "/notifications",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          )
+                        else
+                          StreamBuilder<int>(
+                            stream:
+                                NotificationService.unreadCountStream(userId),
+                            builder: (context, snap) => SidebarItem(
+                              icon: Icons.notifications_outlined,
+                              title: "Notifications",
+                              route: "/notifications",
+                              activeRoute: activeRoute,
+                              inDrawer: inDrawer,
+                              badgeCount: snap.data,
+                            ),
+                          ),
+                        if (userId == null)
+                          SidebarItem(
                             icon: Icons.person_add_alt_1_outlined,
                             title: "Friend Requests",
                             route: "/friend-requests",
                             activeRoute: activeRoute,
                             inDrawer: inDrawer,
-                            badgeCount: count,
-                          );
-                        },
-                      ),
-                    SidebarItem(
-                      icon: Icons.history,
-                      title: "Activity",
-                      route: "/activity",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    SidebarItem(
-                      icon: Icons.podcasts_outlined,
-                      title: "Live",
-                      route: "/live",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    SidebarItem(
-                      icon: Icons.record_voice_over_outlined,
-                      title: "Live Moderation",
-                      route: "/live-moderation",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    SidebarItem(
-                      icon: Icons.person_outline,
-                      title: "Profile",
-                      route: "/profile",
-                      activeRoute: activeRoute,
-                      inDrawer: inDrawer,
-                    ),
-                    StreamBuilder<bool>(
-                      stream: FirebaseAuth.instance.currentUser == null
-                          ? Stream.value(false)
-                          : AdminService.isAdminStream(
-                              FirebaseAuth.instance.currentUser!.uid,
-                            ),
-                      builder: (context, adminSnap) {
-                        if (adminSnap.data != true) {
-                          return const SizedBox.shrink();
-                        }
-
-                        return Column(
-                          children: [
-                            const Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 24,
-                                vertical: 10,
-                              ),
-                              child: Divider(color: Color(0xFF334155)),
-                            ),
-                            SidebarItem(
-                              icon: Icons.admin_panel_settings_outlined,
-                              title: "Admin",
-                              route: "/admin",
-                              activeRoute: activeRoute,
-                              inDrawer: inDrawer,
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ],
+                          )
+                        else
+                          StreamBuilder<int>(
+                            stream: FriendRequestService
+                                .pendingIncomingCountStream(userId),
+                            builder: (context, snap) {
+                              final count =
+                                  snap.hasError ? 0 : (snap.data ?? 0);
+                              return SidebarItem(
+                                icon: Icons.person_add_alt_1_outlined,
+                                title: "Friend Requests",
+                                route: "/friend-requests",
+                                activeRoute: activeRoute,
+                                inDrawer: inDrawer,
+                                badgeCount: count,
+                              );
+                            },
+                          ),
+                        SidebarItem(
+                          icon: Icons.history,
+                          title: "Activity",
+                          route: "/activity",
+                          activeRoute: activeRoute,
+                          inDrawer: inDrawer,
+                        ),
+                        SidebarItem(
+                          icon: Icons.podcasts_outlined,
+                          title: "Live",
+                          route: "/live",
+                          activeRoute: activeRoute,
+                          inDrawer: inDrawer,
+                        ),
+                        SidebarItem(
+                          icon: Icons.record_voice_over_outlined,
+                          title: "Live Moderation",
+                          route: "/live-moderation",
+                          activeRoute: activeRoute,
+                          inDrawer: inDrawer,
+                        ),
+                        SidebarItem(
+                          icon: Icons.person_outline,
+                          title: "Profile",
+                          route: "/profile",
+                          activeRoute: activeRoute,
+                          inDrawer: inDrawer,
+                        ),
+                      ],
+                    );
+                  },
                 ),
               ),
             ),
