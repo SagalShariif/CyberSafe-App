@@ -1,15 +1,36 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class BullyingService {
-  // Windows Desktop
-  // static const String baseUrl = "https://cybersafe-model.onrender.com";
-  static const String baseUrl =
-    "http://10.201.27.222:8000";
-  // Android Emulator
-  // static const String baseUrl = "http://10.0.2.2:8000";
+  /// Flip to true when testing on a physical phone (uses [lanBaseUrl]).
+  static const bool useLanForMobile = false;
+
+  /// PC LAN IP for physical-device testing. Update if your IP changes.
+  static const String lanBaseUrl = 'http://10.201.27.222:8000';
+
+  /// Platform-aware FastAPI base URL:
+  /// - Flutter Web (this PC): http://127.0.0.1:8000
+  /// - Android emulator: http://10.0.2.2:8000
+  /// - Physical phone: [lanBaseUrl] when [useLanForMobile] is true
+  /// - Other non-web (desktop): http://127.0.0.1:8000
+  ///
+  /// Do not use http://0.0.0.0:8000 (not a valid client URL).
+  static String get baseUrl {
+    if (kIsWeb) {
+      return 'http://127.0.0.1:8000';
+    }
+    if (useLanForMobile) {
+      return lanBaseUrl;
+    }
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return 'http://10.0.2.2:8000';
+    }
+    return 'http://127.0.0.1:8000';
+  }
 
   static const Map<String, dynamic> _aiUnavailableFallback = {
     "is_bullying": false,
@@ -22,7 +43,19 @@ class BullyingService {
     for (var attempt = 0; attempt < 2; attempt++) {
       try {
         return await _predictOnce(text);
-      } catch (_) {
+      } catch (error, stackTrace) {
+        // TEMP DEBUG: swallowed exception path for text check
+        final msg =
+            '[BullyingService.predict] attempt=${attempt + 1} '
+            'endpoint=/predict baseUrl=$baseUrl '
+            'caught exception=$error';
+        debugPrint(msg);
+        developer.log(
+          msg,
+          name: 'BullyingService',
+          error: error,
+          stackTrace: stackTrace,
+        );
         if (attempt == 0) {
           await Future.delayed(const Duration(milliseconds: 500));
           continue;
@@ -35,11 +68,24 @@ class BullyingService {
   }
 
   static Future<Map<String, dynamic>> _predictOnce(String text) async {
+    const endpoint = '/predict';
+    final uri = Uri.parse('$baseUrl$endpoint');
+    final body = jsonEncode({"text": text});
+
+    // TEMP DEBUG
+    debugPrint(
+      '[BullyingService.predict] fullUrl=$uri endpoint=$endpoint body=$body',
+    );
+    developer.log(
+      'POST $uri endpoint=$endpoint body=$body',
+      name: 'BullyingService',
+    );
+
     final response = await http
         .post(
-          Uri.parse("$baseUrl/predict"),
+          uri,
           headers: {"Content-Type": "application/json"},
-          body: jsonEncode({"text": text}),
+          body: body,
         )
         .timeout(const Duration(seconds: 8));
 

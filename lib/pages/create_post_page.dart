@@ -6,7 +6,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import '../services/bullying_service.dart';
 import '../services/media_moderation_service.dart';
 import '../services/post_service.dart';
-import '../services/somali_language_service.dart';
 import '../services/supabase_storage_service.dart';
 
 class CreatePostPage extends StatefulWidget {
@@ -86,35 +85,6 @@ class _CreatePostPageState extends State<CreatePostPage> {
         isUploadingFile =
             selectedImageFile != null || selectedVideoFile != null;
       });
-
-      // Strict Somali gate for any non-empty caption/text before publishing.
-      if (text.isNotEmpty) {
-        final language = await SomaliLanguageService.validate(text);
-        if (!mounted) return;
-
-        if (language['aiUnavailable'] == true) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text("Text check unavailable. Please try again."),
-            ),
-          );
-          return;
-        }
-
-        if (language['is_somali'] != true) {
-          final editText = await showSomaliLanguageWarning(context);
-          if (!mounted) return;
-          if (editText == true) {
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) textFocusNode.requestFocus();
-            });
-          } else {
-            textController.clear();
-            textFocusNode.unfocus();
-          }
-          return;
-        }
-      }
 
       // Text-only posts: moderate caption before any Firestore write.
       // Image/video (+ caption) keep their existing behaviour unchanged.

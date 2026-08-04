@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'bullying_service.dart';
@@ -22,8 +23,14 @@ class SomaliLanguageService {
       try {
         return await _validateOnce(text);
       } catch (error, stackTrace) {
+        // TEMP DEBUG: swallowed exception path for text check
+        final msg =
+            '[SomaliLanguageService.validate] attempt=${attempt + 1} '
+            'endpoint=/validate-somali baseUrl=${BullyingService.baseUrl} '
+            'caught exception=$error';
+        debugPrint(msg);
         developer.log(
-          'Somali validate attempt ${attempt + 1} failed: $error',
+          msg,
           name: 'SomaliLanguageService',
           error: error,
           stackTrace: stackTrace,
@@ -39,9 +46,17 @@ class SomaliLanguageService {
   }
 
   static Future<Map<String, dynamic>> _validateOnce(String text) async {
-    final uri = Uri.parse("${BullyingService.baseUrl}/validate-somali");
+    const endpoint = '/validate-somali';
+    final uri = Uri.parse('${BullyingService.baseUrl}$endpoint');
+    final body = jsonEncode({"text": text});
+
+    // TEMP DEBUG
+    debugPrint(
+      '[SomaliLanguageService.validate] fullUrl=$uri '
+      'endpoint=$endpoint body=$body',
+    );
     developer.log(
-      'POST $uri body={"text": ...}',
+      'POST $uri endpoint=$endpoint body=$body',
       name: 'SomaliLanguageService',
     );
 
@@ -49,7 +64,7 @@ class SomaliLanguageService {
         .post(
           uri,
           headers: {"Content-Type": "application/json"},
-          body: jsonEncode({"text": text}),
+          body: body,
         )
         .timeout(const Duration(seconds: 8));
 

@@ -4,7 +4,6 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../services/bullying_service.dart';
 import '../services/post_service.dart';
-import '../services/somali_language_service.dart';
 import '../utils/media_helpers.dart';
 import 'bullying_rewrite_sheet.dart';
 
@@ -36,34 +35,6 @@ class _CreatePostBoxState extends State<CreatePostBox> {
 
     try {
       setState(() => isPosting = true);
-
-      final language = await SomaliLanguageService.validate(text);
-      if (!mounted) return;
-
-      if (language['aiUnavailable'] == true) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              "Text check unavailable. Please try again.",
-            ),
-          ),
-        );
-        return;
-      }
-
-      if (language['is_somali'] != true) {
-        final editText = await showSomaliLanguageWarning(context);
-        if (!mounted) return;
-        if (editText == true) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) postFocusNode.requestFocus();
-          });
-        } else {
-          postController.clear();
-          postFocusNode.unfocus();
-        }
-        return;
-      }
 
       final result = await BullyingService.predict(text);
       if (!mounted) return;
