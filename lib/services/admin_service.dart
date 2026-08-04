@@ -508,11 +508,16 @@ class AdminService {
   static Future<void> suspendUser({
     required String userId,
     required String reason,
+    required String category,
+    String? note,
   }) async {
     final adminUid = FirebaseAuth.instance.currentUser?.uid;
+    final trimmedNote = note?.trim() ?? '';
     await FirebaseFirestore.instance.collection("users").doc(userId).set({
       "isSuspended": true,
       "suspensionReason": reason,
+      "suspensionCategory": category,
+      "suspensionNote": trimmedNote.isEmpty ? FieldValue.delete() : trimmedNote,
       "suspendedAt": FieldValue.serverTimestamp(),
       "suspendedBy": adminUid,
     }, SetOptions(merge: true));
@@ -522,6 +527,8 @@ class AdminService {
     await FirebaseFirestore.instance.collection("users").doc(userId).set({
       "isSuspended": false,
       "suspensionReason": FieldValue.delete(),
+      "suspensionCategory": FieldValue.delete(),
+      "suspensionNote": FieldValue.delete(),
       "suspendedAt": FieldValue.delete(),
       "suspendedBy": FieldValue.delete(),
     }, SetOptions(merge: true));

@@ -32,6 +32,8 @@ service cloud.firestore {
         'isAdmin',
         'isSuspended',
         'suspensionReason',
+        'suspensionCategory',
+        'suspensionNote',
         'suspendedAt',
         'suspendedBy',
         'warningCount',
