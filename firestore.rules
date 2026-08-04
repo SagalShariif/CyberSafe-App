@@ -113,6 +113,22 @@ service cloud.firestore {
         allow update: if isOwner(userId);
         allow delete: if isOwner(userId);
       }
+
+      match /warnings/{warningId} {
+        allow create: if isAdmin();
+
+        allow read: if isOwner(userId) || isAdmin();
+
+        allow update: if isAdmin()
+          || (
+            isOwner(userId)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'readAt'])
+            && request.resource.data.status in ['unread', 'read']
+          );
+
+        allow delete: if false;
+      }
     }
 
     match /posts/{postId} {

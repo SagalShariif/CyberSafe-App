@@ -326,7 +326,7 @@ class _SafetyWarningsPageState extends State<SafetyWarningsPage> {
           else if (_warningsError != null)
             _EmptyNote(text: 'Unable to load warnings: $_warningsError')
           else if (_warnings.isEmpty)
-            const _EmptyNote(text: 'No warnings yet.')
+            const _EmptyNote(text: 'No warnings received.')
           else
             ..._warnings.map((doc) {
               final data = doc.data();
@@ -335,6 +335,20 @@ class _SafetyWarningsPageState extends State<SafetyWarningsPage> {
               final unread = status == 'unread';
               final relatedType = data['relatedContentType']?.toString();
               final relatedId = data['relatedContentId']?.toString();
+              final violationId = data['violationId']?.toString();
+              final relatedParts = <String>[];
+              if (relatedType != null && relatedType.isNotEmpty) {
+                relatedParts.add(
+                  relatedId != null && relatedId.isNotEmpty
+                      ? '$relatedType ($relatedId)'
+                      : relatedType,
+                );
+              } else if (relatedId != null && relatedId.isNotEmpty) {
+                relatedParts.add(relatedId);
+              }
+              if (violationId != null && violationId.isNotEmpty) {
+                relatedParts.add('violation $violationId');
+              }
 
               return Padding(
                 padding: const EdgeInsets.only(bottom: 10),
@@ -371,12 +385,10 @@ class _SafetyWarningsPageState extends State<SafetyWarningsPage> {
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
-                      if (relatedType != null && relatedType.isNotEmpty) ...[
+                      if (relatedParts.isNotEmpty) ...[
                         const SizedBox(height: 6),
                         Text(
-                          relatedId != null && relatedId.isNotEmpty
-                              ? 'Related: $relatedType ($relatedId)'
-                              : 'Related: $relatedType',
+                          'Related: ${relatedParts.join(' · ')}',
                           style: TextStyle(
                             fontSize: 12,
                             color: scheme.onSurfaceVariant,

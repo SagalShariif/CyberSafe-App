@@ -21,6 +21,7 @@ import 'pages/activity_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/live_moderation_page.dart';
 import 'pages/live_lobby_page.dart';
+import 'pages/safety_warnings_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
 
@@ -86,6 +87,7 @@ class CyberSafeApp extends StatelessWidget {
             '/settings': (context) => const SettingsPage(),
             '/live-moderation': (context) => const LiveModerationPage(),
             '/live': (context) => const LiveLobbyPage(),
+            '/safety-warnings': (context) => const SafetyWarningsPage(),
           },
         );
       },

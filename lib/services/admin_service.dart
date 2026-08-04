@@ -495,14 +495,44 @@ class AdminService {
   static Future<void> warnUser({
     required String userId,
     required String message,
+    String? relatedContentId,
+    String? relatedContentType,
+    String? violationId,
   }) async {
     final adminUid = FirebaseAuth.instance.currentUser?.uid;
-    await FirebaseFirestore.instance.collection("users").doc(userId).set({
+    final db = FirebaseFirestore.instance;
+    final userRef = db.collection("users").doc(userId);
+    final warningRef = userRef.collection("warnings").doc();
+
+    final warningData = <String, dynamic>{
+      "message": message,
+      "createdAt": FieldValue.serverTimestamp(),
+      "createdBy": adminUid,
+      "status": "unread",
+      "readAt": null,
+    };
+    final relatedId = relatedContentId?.trim();
+    if (relatedId != null && relatedId.isNotEmpty) {
+      warningData["relatedContentId"] = relatedId;
+    }
+    final relatedType = relatedContentType?.trim();
+    if (relatedType != null && relatedType.isNotEmpty) {
+      warningData["relatedContentType"] = relatedType;
+    }
+    final violation = violationId?.trim();
+    if (violation != null && violation.isNotEmpty) {
+      warningData["violationId"] = violation;
+    }
+
+    final batch = db.batch();
+    batch.set(warningRef, warningData);
+    batch.set(userRef, {
       "warningCount": FieldValue.increment(1),
       "lastWarningAt": FieldValue.serverTimestamp(),
       "lastWarningMessage": message,
       "lastWarnedBy": adminUid,
     }, SetOptions(merge: true));
+    await batch.commit();
   }
 
   static Future<void> suspendUser({
@@ -561,16 +591,28 @@ class AdminService {
         .snapshots();
   }
 
-  // Stubs for the unwired Safety & Warnings page (not routed yet).
-  static Stream<QuerySnapshot<Map<String, dynamic>>> warningsStream(
-    String userId,
-  ) {
+  static CollectionReference<Map<String, dynamic>> _warningsRef(String userId) {
     return FirebaseFirestore.instance
         .collection("users")
         .doc(userId)
-        .collection("warnings")
+        .collection("warnings");
+  }
+
+  static Stream<QuerySnapshot<Map<String, dynamic>>> warningsStream(
+    String userId,
+  ) {
+    return _warningsRef(userId)
         .orderBy("createdAt", descending: true)
         .snapshots();
+  }
+
+  /// Unread warnings badge for the Safety & Warnings sidebar item only.
+  static Stream<int> unreadWarningsCountStream(String userId) {
+    return _warningsRef(userId)
+        .where("status", isEqualTo: "unread")
+        .limit(100)
+        .snapshots()
+        .map((snap) => snap.docs.length);
   }
 
   static Future<List<Map<String, dynamic>>> loadConfirmedViolationsForUser({
@@ -597,17 +639,17 @@ class AdminService {
   }
 
   static Future<void> markAllUnreadWarningsRead(String userId) async {
-    final snap = await FirebaseFirestore.instance
-        .collection("users")
-        .doc(userId)
-        .collection("warnings")
+    final snap = await _warningsRef(userId)
         .where("status", isEqualTo: "unread")
         .limit(50)
         .get();
     if (snap.docs.isEmpty) return;
     final batch = FirebaseFirestore.instance.batch();
     for (final doc in snap.docs) {
-      batch.update(doc.reference, {"status": "read"});
+      batch.update(doc.reference, {
+        "status": "read",
+        "readAt": FieldValue.serverTimestamp(),
+      });
     }
     await batch.commit();
   }

@@ -212,6 +212,27 @@ class SideBar extends StatelessWidget {
                           activeRoute: activeRoute,
                           inDrawer: inDrawer,
                         ),
+                        if (userId == null)
+                          SidebarItem(
+                            icon: Icons.shield_outlined,
+                            title: "Safety & Warnings",
+                            route: "/safety-warnings",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          )
+                        else
+                          StreamBuilder<int>(
+                            stream:
+                                AdminService.unreadWarningsCountStream(userId),
+                            builder: (context, snap) => SidebarItem(
+                              icon: Icons.shield_outlined,
+                              title: "Safety & Warnings",
+                              route: "/safety-warnings",
+                              activeRoute: activeRoute,
+                              inDrawer: inDrawer,
+                              badgeCount: snap.data,
+                            ),
+                          ),
                         SidebarItem(
                           icon: Icons.podcasts_outlined,
                           title: "Live",
