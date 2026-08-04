@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
@@ -12,6 +12,7 @@ import '../services/post_service.dart';
 import '../services/user_service.dart';
 import '../services/bullying_service.dart';
 import '../utils/media_helpers.dart';
+import '../utils/post_navigation.dart';
 import '../pages/profile_page.dart';
 import '../pages/user_list_page.dart';
 import '../utils/firestore_debug.dart';
@@ -70,12 +71,16 @@ class PostCard extends StatelessWidget {
   final String postId;
   final Map<String, dynamic> post;
   final bool canManage;
+  final ValueChanged<String>? onPostHidden;
+  final ValueChanged<String>? onPostUnhidden;
 
   const PostCard({
     super.key,
     required this.postId,
     required this.post,
     this.canManage = false,
+    this.onPostHidden,
+    this.onPostUnhidden,
   });
 
   Future<void> toggleLike() async {
@@ -185,6 +190,86 @@ class PostCard extends StatelessWidget {
     );
   }
 
+  String? _postPreviewText() {
+    final text = (post["text"] ?? "").toString().trim();
+    if (text.isNotEmpty) {
+      return text.length > 200 ? "${text.substring(0, 200)}…" : text;
+    }
+    final fileType = post["fileType"]?.toString().trim() ?? "";
+    if (fileType.isNotEmpty) {
+      return "[$fileType attachment]";
+    }
+    return null;
+  }
+
+  Future<void> reportPost(BuildContext context) async {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) return;
+
+    final reportedUserId =
+        PostService.authorIdFromPost(post) ?? post["userId"]?.toString() ?? "";
+    if (reportedUserId.isEmpty) return;
+
+    final submitted = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => _ReportPostDialog(
+        postId: postId,
+        reportedUserId: reportedUserId,
+        postPreview: _postPreviewText(),
+      ),
+    );
+
+    if (submitted == true && context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text("Report submitted")));
+    }
+  }
+
+  Future<void> hidePost(BuildContext context) async {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) return;
+
+    onPostHidden?.call(postId);
+
+    try {
+      await UserService.hidePost(userId: currentUser.uid, postId: postId);
+    } catch (_) {
+      onPostUnhidden?.call(postId);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Could not hide post")),
+      );
+      return;
+    }
+
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text("Post hidden. You'll see fewer posts like this."),
+      ),
+    );
+  }
+
+  Future<void> sharePost(BuildContext context) async {
+    try {
+      final url = buildPostShareUrl(postId);
+      await Clipboard.setData(ClipboardData(text: url));
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text("Could not copy post link")),
+      );
+      return;
+    }
+
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text("Post link copied")));
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -280,9 +365,13 @@ class PostCard extends StatelessWidget {
                         if (canManage && value == "edit") editPost(context);
                         if (canManage && value == "delete") deletePost(context);
                         if (!canManage) {
-                          ScaffoldMessenger.of(
-                            context,
-                          ).showSnackBar(SnackBar(content: Text(value)));
+                          if (value == "report") {
+                            reportPost(context);
+                          } else if (value == "hide") {
+                            hidePost(context);
+                          } else if (value == "share") {
+                            sharePost(context);
+                          }
                         }
                       },
                       itemBuilder: (context) {
@@ -300,13 +389,13 @@ class PostCard extends StatelessWidget {
                         }
                         return const [
                           PopupMenuItem(
-                            value: "Not interested",
+                            value: "hide",
                             child: Text("Not interested"),
                           ),
-                          PopupMenuItem(value: "Share", child: Text("Share")),
+                          PopupMenuItem(value: "share", child: Text("Share")),
                           PopupMenuItem(
-                            value: "Hide post",
-                            child: Text("Hide post"),
+                            value: "report",
+                            child: Text("Report post"),
                           ),
                         ];
                       },
@@ -407,6 +496,7 @@ class PostCard extends StatelessWidget {
                   currentUser: currentUser,
                   onOpenLikers: () => openLikersList(context),
                   onOpenComments: () => openComments(context),
+                  onShare: () => sharePost(context),
                 ),
               ],
             ],
@@ -458,6 +548,7 @@ class _PostActionBar extends StatefulWidget {
   final User? currentUser;
   final VoidCallback onOpenLikers;
   final VoidCallback onOpenComments;
+  final VoidCallback onShare;
 
   const _PostActionBar({
     required this.postId,
@@ -465,6 +556,7 @@ class _PostActionBar extends StatefulWidget {
     required this.currentUser,
     required this.onOpenLikers,
     required this.onOpenComments,
+    required this.onShare,
   });
 
   @override
@@ -597,11 +689,7 @@ class _PostActionBarState extends State<_PostActionBar> {
                     icon: Icons.share_outlined,
                     label: "Share",
                     color: colorScheme.onSurfaceVariant,
-                    onPressed: () {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text("Post shared")),
-                      );
-                    },
+                    onPressed: widget.onShare,
                   ),
                 ],
               ),
@@ -609,6 +697,194 @@ class _PostActionBarState extends State<_PostActionBar> {
           },
         );
       },
+    );
+  }
+}
+
+class _ReportPostDialog extends StatefulWidget {
+  final String postId;
+  final String reportedUserId;
+  final String? postPreview;
+
+  const _ReportPostDialog({
+    required this.postId,
+    required this.reportedUserId,
+    this.postPreview,
+  });
+
+  @override
+  State<_ReportPostDialog> createState() => _ReportPostDialogState();
+}
+
+class _ReportPostDialogState extends State<_ReportPostDialog> {
+  static const List<String> _reasons = [
+    "Bullying or harassment",
+    "Inappropriate image or video",
+    "Other",
+  ];
+
+  final TextEditingController _otherController = TextEditingController();
+  final GlobalKey<FormState> _formKey = GlobalKey<FormState>();
+  String? _selectedReason;
+  String? _errorText;
+  bool _submitting = false;
+
+  @override
+  void dispose() {
+    _otherController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_submitting) return;
+
+    if (_selectedReason == null) {
+      setState(() => _errorText = "Please select a reason");
+      return;
+    }
+
+    if (_selectedReason == "Other") {
+      if (!(_formKey.currentState?.validate() ?? false)) {
+        return;
+      }
+    }
+
+    final reason = _selectedReason == "Other"
+        ? _otherController.text.trim()
+        : _selectedReason!;
+    if (reason.isEmpty) {
+      setState(() => _errorText = "Please enter a reason");
+      return;
+    }
+
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) return;
+
+    setState(() {
+      _submitting = true;
+      _errorText = null;
+    });
+
+    final reportId = "post_${widget.postId}_${currentUser.uid}";
+    final payload = <String, dynamic>{
+      "type": "post",
+      "postId": widget.postId,
+      "reportedUserId": widget.reportedUserId,
+      "reporterId": currentUser.uid,
+      "reason": reason,
+      "status": "pending",
+      "reportedAt": FieldValue.serverTimestamp(),
+    };
+    final preview = widget.postPreview;
+    if (preview != null && preview.isNotEmpty) {
+      payload["postPreview"] = preview;
+    }
+
+    try {
+      await FirebaseFirestore.instance.collection("reports").doc(reportId).set(payload);
+    } on FirebaseException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = e.code == "permission-denied"
+            ? "You already reported this post"
+            : "Could not submit report: ${e.message ?? e.code}";
+      });
+      return;
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _submitting = false;
+        _errorText = "Could not submit report";
+      });
+      return;
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).pop(true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text("Report post"),
+      content: SizedBox(
+        width: 360,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final reason in _reasons)
+                  RadioListTile<String>(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(reason),
+                    value: reason,
+                    groupValue: _selectedReason,
+                    onChanged: _submitting
+                        ? null
+                        : (value) {
+                            setState(() {
+                              _selectedReason = value;
+                              _errorText = null;
+                            });
+                          },
+                  ),
+                if (_selectedReason == "Other") ...[
+                  const SizedBox(height: 8),
+                  TextFormField(
+                    controller: _otherController,
+                    enabled: !_submitting,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                      labelText: "Describe the issue",
+                    ),
+                    validator: (value) {
+                      if (_selectedReason == "Other" &&
+                          (value == null || value.trim().isEmpty)) {
+                        return "Please enter a reason";
+                      }
+                      return null;
+                    },
+                  ),
+                ],
+                if (_errorText != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _errorText!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                      fontSize: 13,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: _submitting
+              ? null
+              : () => Navigator.of(context).pop(false),
+          child: const Text("Cancel"),
+        ),
+        ElevatedButton(
+          onPressed: _submitting ? null : _submit,
+          child: _submitting
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Text("Submit"),
+        ),
+      ],
     );
   }
 }

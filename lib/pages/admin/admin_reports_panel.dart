@@ -165,7 +165,10 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
           final postId = data['postId']?.toString();
           final commentId = data['commentId']?.toString();
           final commentText = data['commentText']?.toString() ?? '';
-          final censored = AdminService.censorText(commentText);
+          final postPreview = data['postPreview']?.toString() ?? '';
+          final contentText =
+              commentText.trim().isNotEmpty ? commentText : postPreview;
+          final censored = AdminService.censorText(contentText);
           final reportedUserId = data['reportedUserId']?.toString() ??
               data['userId']?.toString() ??
               '';
@@ -176,8 +179,11 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
               data['reportReason']?.toString() ??
               '';
           final status = AdminService.moderationStatusOf(data);
-          final preview =
-              censored.isNotEmpty ? censored : 'No comment text available';
+          final preview = censored.isNotEmpty
+              ? censored
+              : (type == 'post'
+                    ? 'No post preview available'
+                    : 'No comment text available');
 
           return adminPanelCard(
             status: status,

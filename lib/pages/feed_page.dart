@@ -3,12 +3,30 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../services/post_service.dart';
+import '../services/user_service.dart';
 import '../widgets/responsive_app_shell.dart';
 import '../widgets/create_post_box.dart';
 import '../widgets/post_card.dart';
 
-class FeedPage extends StatelessWidget {
+class FeedPage extends StatefulWidget {
   const FeedPage({super.key});
+
+  @override
+  State<FeedPage> createState() => _FeedPageState();
+}
+
+class _FeedPageState extends State<FeedPage> {
+  final Set<String> _localHiddenPostIds = <String>{};
+
+  void _onPostHidden(String postId) {
+    if (_localHiddenPostIds.contains(postId)) return;
+    setState(() => _localHiddenPostIds.add(postId));
+  }
+
+  void _onPostUnhidden(String postId) {
+    if (!_localHiddenPostIds.contains(postId)) return;
+    setState(() => _localHiddenPostIds.remove(postId));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -18,6 +36,7 @@ class FeedPage extends StatelessWidget {
 
     if (user == null) {
       Future.microtask(() {
+        if (!context.mounted) return;
         Navigator.pushReplacementNamed(context, '/login');
       });
 
@@ -104,70 +123,100 @@ class FeedPage extends StatelessWidget {
               );
             }
 
-            final posts = snapshot.data!.docs;
-            final isMobile =
-                MediaQuery.sizeOf(context).width <
-                ResponsiveAppShell.desktopBreakpoint;
+            return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+              stream: UserService.hiddenPostsStream(user.uid),
+              builder: (context, hiddenSnapshot) {
+                final hiddenIds = <String>{..._localHiddenPostIds};
+                if (hiddenSnapshot.hasData) {
+                  for (final doc in hiddenSnapshot.data!.docs) {
+                    hiddenIds.add(doc.id);
+                  }
+                }
 
-            return SingleChildScrollView(
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: isMobile ? double.infinity : 600,
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isMobile ? 16 : 24,
-                      vertical: isMobile ? 16 : 28,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          "Feed",
-                          softWrap: true,
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w700,
-                            color: colorScheme.onSurface,
-                            letterSpacing: -0.5,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          "See what everyone is sharing",
-                          softWrap: true,
-                          style: TextStyle(
-                            color: colorScheme.onSurfaceVariant,
-                            fontSize: 14,
-                          ),
-                        ),
-                        const SizedBox(height: 20),
-                        const CreatePostBox(),
-                        const SizedBox(height: 16),
-                        ListView.builder(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: posts.length,
-                          itemBuilder: (context, index) {
-                            final doc = posts[index];
-                            final post = doc.data();
+                final posts = snapshot.data!.docs
+                    .where((doc) => !hiddenIds.contains(doc.id))
+                    .toList();
 
-                            return PostCard(
-                              key: ValueKey(doc.id),
-                              postId: doc.id,
-                              post: post,
-                              canManage: false,
-                            );
-                          },
+                final isMobile =
+                    MediaQuery.sizeOf(context).width <
+                    ResponsiveAppShell.desktopBreakpoint;
+
+                return SingleChildScrollView(
+                  child: Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: isMobile ? double.infinity : 600,
+                      ),
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isMobile ? 16 : 24,
+                          vertical: isMobile ? 16 : 28,
                         ),
-                        const SizedBox(height: 24),
-                      ],
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              "Feed",
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 24,
+                                fontWeight: FontWeight.w700,
+                                color: colorScheme.onSurface,
+                                letterSpacing: -0.5,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              "See what everyone is sharing",
+                              softWrap: true,
+                              style: TextStyle(
+                                color: colorScheme.onSurfaceVariant,
+                                fontSize: 14,
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            const CreatePostBox(),
+                            const SizedBox(height: 16),
+                            if (posts.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 32),
+                                child: Text(
+                                  "No posts to show",
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    color: colorScheme.onSurfaceVariant,
+                                    fontSize: 15,
+                                  ),
+                                ),
+                              )
+                            else
+                              ListView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: posts.length,
+                                itemBuilder: (context, index) {
+                                  final doc = posts[index];
+                                  final post = doc.data();
+
+                                  return PostCard(
+                                    key: ValueKey(doc.id),
+                                    postId: doc.id,
+                                    post: post,
+                                    canManage: false,
+                                    onPostHidden: _onPostHidden,
+                                    onPostUnhidden: _onPostUnhidden,
+                                  );
+                                },
+                              ),
+                            const SizedBox(height: 24),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ),
-              ),
+                );
+              },
             );
           },
         ),

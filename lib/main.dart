@@ -24,6 +24,7 @@ import 'pages/live_lobby_page.dart';
 import 'pages/safety_warnings_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
+import 'utils/post_navigation.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -88,6 +89,18 @@ class CyberSafeApp extends StatelessWidget {
             '/live-moderation': (context) => const LiveModerationPage(),
             '/live': (context) => const LiveLobbyPage(),
             '/safety-warnings': (context) => const SafetyWarningsPage(),
+          },
+          onGenerateRoute: (settings) {
+            final name = settings.name ?? '';
+            final match = RegExp(r'^/post/([^/]+)/?$').firstMatch(name);
+            if (match != null) {
+              final postId = Uri.decodeComponent(match.group(1)!);
+              return MaterialPageRoute<void>(
+                settings: settings,
+                builder: (_) => PostDeepLinkPage(postId: postId),
+              );
+            }
+            return null;
           },
         );
       },

@@ -139,6 +139,16 @@ service cloud.firestore {
 
         allow delete: if false;
       }
+
+      // Per-user hidden feed posts ("Not interested").
+      match /hiddenPosts/{postId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && request.resource.data.keys().hasAll(['postId', 'hiddenAt'])
+          && request.resource.data.postId == postId;
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
     }
 
     match /posts/{postId} {
