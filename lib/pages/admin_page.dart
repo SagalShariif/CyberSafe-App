@@ -17,24 +17,140 @@ class _AdminPageState extends State<AdminPage> {
   Map<String, int>? _stats;
   bool _loadingStats = true;
 
+  /// Local-only reveal state (no Firestore write).
+  final Set<String> _revealedIds = <String>{};
+  final Set<String> _deletingIds = <String>{};
+  final Set<String> _dismissingIds = <String>{};
+  /// Locally removed cards after successful delete (keeps scroll position).
+  final Set<String> _removedIds = <String>{};
+
   @override
   void initState() {
     super.initState();
-    _loadStats();
+    _loadStats(initial: true);
   }
 
-  Future<void> _loadStats() async {
-    final stats = await AdminService.getStats();
-    if (mounted) {
+  Future<void> _loadStats({bool initial = false}) async {
+    if (initial && mounted) {
+      setState(() => _loadingStats = true);
+    }
+    try {
+      final stats = await AdminService.getStats();
+      if (!mounted) return;
       setState(() {
         _stats = stats;
         _loadingStats = false;
       });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loadingStats = false);
     }
+  }
+
+  void _showMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: isError ? Colors.red.shade700 : null,
+      ),
+    );
+  }
+
+  Future<void> _deleteFlagged({
+    required String blockedCommentId,
+    String? commentId,
+    String? originalCommentId,
+    String? postId,
+    String? userId,
+    String? text,
+  }) async {
+    if (_deletingIds.contains(blockedCommentId) ||
+        _removedIds.contains(blockedCommentId)) {
+      return;
+    }
+
+    setState(() => _deletingIds.add(blockedCommentId));
+    try {
+      await AdminService.deleteFlaggedComment(
+        blockedCommentId: blockedCommentId,
+        commentId: commentId,
+        originalCommentId: originalCommentId,
+        postId: postId,
+        userId: userId,
+        text: text,
+      );
+      if (!mounted) return;
+      setState(() {
+        _removedIds.add(blockedCommentId);
+        _revealedIds.remove(blockedCommentId);
+        _deletingIds.remove(blockedCommentId);
+      });
+      _showMessage('Flagged comment deleted');
+    } catch (e) {
+      debugPrint('AdminPage Delete failed for blocked_comments/$blockedCommentId → $e');
+      _showMessage('Failed to delete: $e', isError: true);
+      if (mounted) {
+        setState(() => _deletingIds.remove(blockedCommentId));
+      }
+    }
+  }
+
+  Future<void> _dismissFlagged(String blockedCommentId) async {
+    if (_dismissingIds.contains(blockedCommentId) ||
+        _deletingIds.contains(blockedCommentId)) {
+      return;
+    }
+
+    setState(() => _dismissingIds.add(blockedCommentId));
+    try {
+      await AdminService.dismissReport(blockedCommentId);
+      _revealedIds.remove(blockedCommentId);
+    } catch (e) {
+      _showMessage('Failed to dismiss: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _dismissingIds.remove(blockedCommentId));
+      }
+    }
+  }
+
+  void _openPost(String postId) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => FutureBuilder<DocumentSnapshot>(
+        future: FirebaseFirestore.instance.collection("posts").doc(postId).get(),
+        builder: (ctx, postSnap) {
+          if (!postSnap.hasData) {
+            return const SizedBox(
+              height: 200,
+              child: Center(child: CircularProgressIndicator()),
+            );
+          }
+          final postData = postSnap.data!.data() as Map<String, dynamic>?;
+          if (postData == null) {
+            return const SizedBox(
+              height: 200,
+              child: Center(child: Text("Post not found")),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.all(16),
+            child: PostCard(postId: postId, post: postData),
+          );
+        },
+      ),
+    );
   }
 
   String _formatTime(dynamic timestamp) {
     if (timestamp == null) return "Unknown";
+    if (timestamp is! Timestamp) return "Unknown";
     final date = timestamp.toDate();
     return "${date.day}/${date.month}/${date.year} ${date.hour}:${date.minute.toString().padLeft(2, '0')}";
   }
@@ -43,7 +159,10 @@ class _AdminPageState extends State<AdminPage> {
   Widget build(BuildContext context) {
     final user = FirebaseAuth.instance.currentUser;
     if (user == null) {
-      Future.microtask(() => Navigator.pushReplacementNamed(context, "/login"));
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!context.mounted) return;
+        Navigator.pushReplacementNamed(context, "/login");
+      });
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
@@ -87,27 +206,27 @@ class _AdminPageState extends State<AdminPage> {
                   ),
                 ),
                 const SizedBox(height: 20),
-                if (_loadingStats)
+                if (_loadingStats && _stats == null)
                   const Center(child: CircularProgressIndicator())
                 else
                   Wrap(
                     spacing: 16,
                     runSpacing: 16,
                     children: [
-                      _statCard("Users", _stats!["users"] ?? 0, Icons.people),
+                      _statCard("Users", _stats?["users"] ?? 0, Icons.people),
                       _statCard(
                         "Posts",
-                        _stats!["posts"] ?? 0,
+                        _stats?["posts"] ?? 0,
                         Icons.article_outlined,
                       ),
                       _statCard(
                         "Comments",
-                        _stats!["comments"] ?? 0,
+                        _stats?["comments"] ?? 0,
                         Icons.chat_bubble_outline,
                       ),
                       _statCard(
                         "Bullying Comments",
-                        _stats!["bullyingComments"] ?? 0,
+                        _stats?["bullyingComments"] ?? 0,
                         Icons.warning_amber_rounded,
                         color: Colors.orange,
                       ),
@@ -130,6 +249,16 @@ class _AdminPageState extends State<AdminPage> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
+                    if (snapshot.hasError) {
+                      return Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Text(
+                          "Failed to load flagged comments: ${snapshot.error}",
+                          style: const TextStyle(color: Color(0xFF64748B)),
+                        ),
+                      );
+                    }
+
                     if (!snapshot.hasData || snapshot.data!.docs.isEmpty) {
                       return const Padding(
                         padding: EdgeInsets.all(24),
@@ -140,13 +269,33 @@ class _AdminPageState extends State<AdminPage> {
                       );
                     }
 
+                    final visibleDocs = snapshot.data!.docs
+                        .where((doc) => !_removedIds.contains(doc.id))
+                        .toList();
+
+                    if (visibleDocs.isEmpty) {
+                      return const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          "No flagged comments",
+                          style: TextStyle(color: Color(0xFF64748B)),
+                        ),
+                      );
+                    }
+
                     return Column(
-                      children: snapshot.data!.docs.map((doc) {
+                      children: visibleDocs.map((doc) {
                         final data = doc.data() as Map<String, dynamic>;
-                        final revealed = data["revealed"] == true;
+                        final revealed = _revealedIds.contains(doc.id);
+                        final deleting = _deletingIds.contains(doc.id);
+                        final dismissing = _dismissingIds.contains(doc.id);
                         final text = data["text"]?.toString() ?? "";
                         final userId = data["userId"]?.toString() ?? "Unknown";
                         final postId = data["postId"]?.toString();
+                        // blocked_comments stores commentId (not the flagged doc id).
+                        final commentId = data["commentId"]?.toString();
+                        final originalCommentId =
+                            data["originalCommentId"]?.toString();
                         final confidence = data["confidence"];
 
                         return Card(
@@ -186,92 +335,56 @@ class _AdminPageState extends State<AdminPage> {
                                 const SizedBox(height: 12),
                                 Wrap(
                                   spacing: 8,
+                                  runSpacing: 8,
                                   children: [
                                     if (!revealed)
                                       OutlinedButton(
-                                        onPressed: () =>
-                                            AdminService.revealFlaggedComment(
-                                              doc.id,
-                                            ),
+                                        onPressed: () {
+                                          setState(
+                                            () => _revealedIds.add(doc.id),
+                                          );
+                                        },
                                         child: const Text("Reveal"),
                                       ),
                                     OutlinedButton(
-                                      onPressed: () async {
-                                        await AdminService.deleteFlaggedComment(
-                                          blockedCommentId: doc.id,
-                                          postId: postId,
-                                          userId: userId,
-                                          text: text,
-                                        );
-                                        _loadStats();
-                                      },
-                                      child: const Text("Delete"),
+                                      onPressed: deleting
+                                          ? null
+                                          : () => _deleteFlagged(
+                                                blockedCommentId: doc.id,
+                                                commentId: commentId,
+                                                originalCommentId:
+                                                    originalCommentId,
+                                                postId: postId,
+                                                userId: userId,
+                                                text: text,
+                                              ),
+                                      child: deleting
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Text("Delete"),
                                     ),
                                     OutlinedButton(
-                                      onPressed: () =>
-                                          AdminService.dismissReport(doc.id),
-                                      child: const Text("Dismiss"),
+                                      onPressed: dismissing
+                                          ? null
+                                          : () => _dismissFlagged(doc.id),
+                                      child: dismissing
+                                          ? const SizedBox(
+                                              width: 16,
+                                              height: 16,
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                              ),
+                                            )
+                                          : const Text("Dismiss"),
                                     ),
                                     if (postId != null)
                                       OutlinedButton(
-                                        onPressed: () {
-                                          showModalBottomSheet(
-                                            context: context,
-                                            isScrollControlled: true,
-                                            backgroundColor: Colors.white,
-                                            shape: const RoundedRectangleBorder(
-                                              borderRadius:
-                                                  BorderRadius.vertical(
-                                                    top: Radius.circular(24),
-                                                  ),
-                                            ),
-                                            builder: (ctx) =>
-                                                FutureBuilder<DocumentSnapshot>(
-                                                  future: FirebaseFirestore
-                                                      .instance
-                                                      .collection("posts")
-                                                      .doc(postId)
-                                                      .get(),
-                                                  builder: (ctx, postSnap) {
-                                                    if (!postSnap.hasData) {
-                                                      return const SizedBox(
-                                                        height: 200,
-                                                        child: Center(
-                                                          child:
-                                                              CircularProgressIndicator(),
-                                                        ),
-                                                      );
-                                                    }
-                                                    final postData =
-                                                        postSnap.data!.data()
-                                                            as Map<
-                                                              String,
-                                                              dynamic
-                                                            >?;
-                                                    if (postData == null) {
-                                                      return const SizedBox(
-                                                        height: 200,
-                                                        child: Center(
-                                                          child: Text(
-                                                            "Post not found",
-                                                          ),
-                                                        ),
-                                                      );
-                                                    }
-                                                    return Padding(
-                                                      padding:
-                                                          const EdgeInsets.all(
-                                                            16,
-                                                          ),
-                                                      child: PostCard(
-                                                        postId: postId,
-                                                        post: postData,
-                                                      ),
-                                                    );
-                                                  },
-                                                ),
-                                          );
-                                        },
+                                        onPressed: () => _openPost(postId),
                                         child: const Text("Open Post"),
                                       ),
                                   ],

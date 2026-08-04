@@ -1,141 +1,150 @@
 rules_version = '2';
 
-
-
 service cloud.firestore {
-
   match /databases/{database}/documents {
 
     function isSignedIn() {
-
       return request.auth != null;
-
     }
-
-
 
     function isOwner(userId) {
-
       return isSignedIn() && request.auth.uid == userId;
-
     }
 
-
+    // True only for authenticated users whose users/{uid} doc exists
+    // and has boolean isAdmin == true.
+    function isAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAll(['isAdmin'])
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin is bool
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
 
     function onlySocialCounterFieldsChanged() {
-
       let allowed = ['likesCount', 'likes', 'likedBy', 'commentsCount'];
-
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed);
-
     }
 
+    // Admin / moderation fields on user docs — owners must not change these.
+    function userProtectedKeys() {
+      return [
+        'isAdmin',
+        'isSuspended',
+        'suspensionReason',
+        'suspendedAt',
+        'suspendedBy',
+        'warningCount',
+        'warnings',
+        'lastWarningAt',
+        'lastWarningMessage',
+        'reputation',
+        'bullyingRate',
+        'bullyingCount',
+        'confirmedViolationCommentIds',
+        'needsReview',
+        'riskLevel',
+        'flaggedCommentsCount',
+        'totalCommentsAnalyzed'
+      ];
+    }
 
+    function userProtectedFieldsUnchanged() {
+      return !request.resource.data.diff(resource.data)
+        .affectedKeys()
+        .hasAny(userProtectedKeys());
+    }
+
+    // New accounts must not self-grant admin or suspension state.
+    function userCreateHasNoElevatedFlags() {
+      let data = request.resource.data;
+      return (!('isAdmin' in data) || data.isAdmin == false)
+        && (!('isSuspended' in data) || data.isSuspended == false);
+    }
+
+    function commentModerationKeys() {
+      return ['isBullying', 'prediction', 'confidence', 'pendingAiCheck'];
+    }
+
+    // Owners may set AI moderation fields only while a check is pending.
+    // After that, moderation fields are locked for non-admins.
+    function commentOwnerUpdateOk() {
+      return resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && (
+          !request.resource.data.diff(resource.data)
+            .affectedKeys()
+            .hasAny(commentModerationKeys())
+          || resource.data.pendingAiCheck == true
+        );
+    }
 
     match /users/{userId} {
-
       allow read: if isSignedIn();
 
-      allow create: if isOwner(userId);
+      allow create: if isOwner(userId) && userCreateHasNoElevatedFlags();
 
-      allow update: if isOwner(userId);
+      // Owners keep normal profile edits; protected moderation fields stay locked.
+      // Admins may update any user fields (for later warn/suspend work).
+      allow update: if (isOwner(userId) && userProtectedFieldsUnchanged())
+        || isAdmin();
 
       allow delete: if false;
 
-
-
       match /followers/{followerId} {
-
         allow read: if isSignedIn();
-
         allow write: if isSignedIn();
-
       }
-
-
 
       match /following/{followingId} {
-
         allow read: if isSignedIn();
-
         allow write: if isSignedIn();
-
       }
-
-
 
       match /notifications/{notificationId} {
-
         allow read: if isOwner(userId);
-
         allow create: if isSignedIn();
-
         allow update: if isOwner(userId);
-
         allow delete: if isOwner(userId);
-
       }
-
     }
 
-
-
     match /posts/{postId} {
-
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-
         && request.resource.data.userId == request.auth.uid;
 
       allow update: if isSignedIn() && (
-
         resource.data.userId == request.auth.uid
-
         || onlySocialCounterFieldsChanged()
-
       );
 
       allow delete: if isSignedIn()
-
         && resource.data.userId == request.auth.uid;
 
-
-
       match /likes/{likeUserId} {
-
         allow read: if isSignedIn();
-
         allow create, delete: if isSignedIn()
-
           && request.auth.uid == likeUserId;
-
         allow update: if false;
-
       }
-
     }
 
-
-
     match /comments/{commentId} {
-
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-
         && request.resource.data.userId == request.auth.uid;
 
-      allow update, delete: if isSignedIn()
+      allow update: if isSignedIn() && commentOwnerUpdateOk();
 
-        && resource.data.userId == request.auth.uid;
-
+      // Owner: own comment only. Admin: any comment (moderation delete).
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow delete: if isAdmin();
     }
 
-
-
     match /conversations/{conversationId} {
-
       // Conversation doc IDs use the same deterministic pair format as
       // friendships/{sortedUidA_sortedUidB}.
 
@@ -183,385 +192,214 @@ service cloud.firestore {
 
       allow delete: if false;
 
-
-
       match /messages/{messageId} {
-
         allow read: if isSignedIn()
-
           && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds;
 
         allow create: if isSignedIn()
-
           && request.resource.data.senderId == request.auth.uid
-
           && request.resource.data.receiverId is string
-
           && request.resource.data.receiverId != request.auth.uid
-
           && request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds
-
           && exists(/databases/$(database)/documents/friendships/$(conversationId));
 
         allow update: if isSignedIn()
-
           && (resource.data.receiverId == request.auth.uid
-
               || resource.data.senderId == request.auth.uid);
 
         allow delete: if false;
-
       }
-
     }
 
-
-
+    // ML-flagged comments queue for admin moderation.
     match /blocked_comments/{docId} {
+      allow read: if isAdmin();
 
-      allow read: if isSignedIn();
+      // Comment authors may create a flag for their own comment only.
+      allow create: if isSignedIn()
+        && request.resource.data.userId == request.auth.uid;
 
-      allow create: if isSignedIn();
+      allow update: if isAdmin();
 
-      allow update, delete: if false;
-
+      // Admin-only moderation dismiss / delete of flagged records.
+      allow delete: if isAdmin();
     }
-
-
 
     // Friend requests: deterministic doc id = sortedUidA_sortedUidB
 
     function friendRequestPairIdsOk(requestId) {
-
       let a = request.resource.data.senderId;
-
       let b = request.resource.data.receiverId;
-
       return a is string && b is string
-
         && a.size() > 0 && b.size() > 0
-
         && a != b
-
         && (request.auth.uid == a || request.auth.uid == b)
-
         && (a < b
-
             ? requestId == a + '_' + b
-
             : requestId == b + '_' + a);
-
     }
-
-
 
     function friendshipPairIdsOk(friendshipId) {
-
       return request.resource.data.userIds is list
-
         && request.resource.data.userIds.size() == 2
-
         && request.auth.uid in request.resource.data.userIds
-
         && request.resource.data.userIds[0] is string
-
         && request.resource.data.userIds[1] is string
-
         && request.resource.data.userIds[0] < request.resource.data.userIds[1]
-
         && friendshipId == request.resource.data.userIds[0] + '_' + request.resource.data.userIds[1];
-
     }
-
-
 
     match /friendRequests/{requestId} {
-
       allow get: if isSignedIn() && (
-
         resource == null
-
         || request.auth.uid == resource.data.senderId
-
         || request.auth.uid == resource.data.receiverId
-
       );
-
-
 
       allow list: if isSignedIn() && (
-
         request.auth.uid == resource.data.senderId
-
         || request.auth.uid == resource.data.receiverId
-
       );
-
-
 
       allow create: if isSignedIn()
-
         && request.resource.data.senderId == request.auth.uid
-
         && request.resource.data.receiverId != request.auth.uid
-
         && request.resource.data.status == 'pending'
-
         && friendRequestPairIdsOk(requestId)
-
         && (!exists(/databases/$(database)/documents/blocks/$(requestId)))
-
         && (!exists(/databases/$(database)/documents/friendships/$(requestId)));
 
-
-
       allow update: if isSignedIn() && (
-
         // Recipient accepts or declines a pending request
-
         (resource.data.status == 'pending'
-
           && resource.data.receiverId == request.auth.uid
-
           && request.resource.data.senderId == resource.data.senderId
-
           && request.resource.data.receiverId == resource.data.receiverId
-
           && request.resource.data.status in ['accepted', 'declined'])
-
         ||
-
         // Sender may re-send after a declined request (same deterministic id)
-
         (resource.data.status == 'declined'
-
           && request.resource.data.senderId == request.auth.uid
-
           && request.resource.data.receiverId != request.auth.uid
-
           && request.resource.data.status == 'pending'
-
           && friendRequestPairIdsOk(requestId)
-
           && (!exists(/databases/$(database)/documents/blocks/$(requestId)))
-
           && (!exists(/databases/$(database)/documents/friendships/$(requestId))))
-
       );
-
-
 
       // Only the sender can cancel (delete) an outgoing pending request
-
       allow delete: if isSignedIn()
-
         && resource.data.status == 'pending'
-
         && resource.data.senderId == request.auth.uid;
-
     }
 
-
-
     match /friendships/{friendshipId} {
-
       allow get: if isSignedIn() && (
-
         resource == null
-
         || request.auth.uid in resource.data.userIds
-
       );
-
-
 
       allow list: if isSignedIn() && request.auth.uid in resource.data.userIds;
 
-
-
       allow create: if isSignedIn()
-
         && friendshipPairIdsOk(friendshipId)
-
         && (!exists(/databases/$(database)/documents/blocks/$(friendshipId)))
-
         && exists(/databases/$(database)/documents/friendRequests/$(friendshipId))
-
         && get(/databases/$(database)/documents/friendRequests/$(friendshipId)).data.status == 'pending'
-
         && get(/databases/$(database)/documents/friendRequests/$(friendshipId)).data.receiverId == request.auth.uid;
 
-
-
       allow update: if isSignedIn()
-
         && request.auth.uid in resource.data.userIds
-
         && request.auth.uid in request.resource.data.userIds
-
         && request.resource.data.userIds == resource.data.userIds;
 
-
-
       allow delete: if false;
-
     }
-
-
 
     // User-to-user blocks (no block UI yet; used to prevent friend requests)
-
     match /blocks/{blockId} {
-
       allow get: if isSignedIn() && (
-
         resource == null
-
         || request.auth.uid == resource.data.blockerId
-
         || request.auth.uid == resource.data.blockedId
-
       );
-
-
 
       allow list: if isSignedIn() && (
-
         request.auth.uid == resource.data.blockerId
-
         || request.auth.uid == resource.data.blockedId
-
       );
 
-
-
       allow create, update, delete: if false;
-
     }
 
-
-
+    // User-submitted reports — admin moderation queue.
     match /reports/{docId} {
+      allow read: if isAdmin();
 
-      allow read: if isSignedIn();
+      allow create: if isSignedIn()
+        && request.resource.data.reporterId == request.auth.uid;
 
-      allow create: if isSignedIn();
-
-      allow update, delete: if false;
-
+      allow update, delete: if isAdmin();
     }
-
-
 
     // Social Live Lobby sessions + WebRTC signaling (Phase 2).
 
     function onlyLiveViewerCountChanged() {
-
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount'])
-
         && resource.data.status == 'live';
-
     }
 
-
-
     match /live_sessions/{sessionId} {
-
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-
         && request.resource.data.hostId == request.auth.uid
-
         && request.resource.data.status == 'live';
 
       allow update: if isSignedIn() && (
-
         resource.data.hostId == request.auth.uid
-
         || onlyLiveViewerCountChanged()
-
       );
 
       allow delete: if false;
 
-
-
       match /viewers/{viewerId} {
-
         allow read: if isSignedIn();
-
         allow create, delete: if isSignedIn()
-
           && request.auth.uid == viewerId;
-
         allow update: if false;
-
       }
-
-
 
       match /signaling/{docId} {
-
         allow read, write: if isSignedIn();
-
       }
-
-
 
       match /hostCandidates/{docId} {
-
         allow read, write: if isSignedIn();
-
       }
-
-
 
       match /viewerCandidates/{docId} {
-
         allow read, write: if isSignedIn();
-
       }
-
     }
-
-
 
     // Collection group rules for cross-path queries (likes, followers, following).
 
     match /{path=**}/likes/{likeUserId} {
-
       allow read: if isSignedIn();
-
       allow create, delete: if isSignedIn()
-
         && request.auth.uid == likeUserId;
-
       allow update: if false;
-
     }
-
-
 
     match /{path=**}/followers/{followerId} {
-
       allow read: if isSignedIn();
-
       allow write: if isSignedIn();
-
     }
-
-
 
     match /{path=**}/following/{followingId} {
-
       allow read: if isSignedIn();
-
       allow write: if isSignedIn();
-
     }
-
   }
-
 }
-

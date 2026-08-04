@@ -42,11 +42,15 @@ class CommentTile extends StatelessWidget {
   }
 
   Future<void> _reportComment(BuildContext context) async {
+    final currentUser = FirebaseAuth.instance.currentUser;
+    if (currentUser == null) return;
+
     await FirebaseFirestore.instance.collection("reports").add({
       "type": "comment",
       "postId": postId,
       "commentId": commentId,
       "commentText": comment["text"] ?? "",
+      "reporterId": currentUser.uid,
       "reportedAt": FieldValue.serverTimestamp(),
     });
 
