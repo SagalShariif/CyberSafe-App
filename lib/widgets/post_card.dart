@@ -11,7 +11,6 @@ import '../services/like_service.dart';
 import '../services/post_service.dart';
 import '../services/user_service.dart';
 import '../services/bullying_service.dart';
-import '../services/somali_language_service.dart';
 import '../utils/media_helpers.dart';
 import '../pages/profile_page.dart';
 import '../pages/user_list_page.dart';
@@ -653,49 +652,6 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
 
     setState(() => _isSending = true);
 
-    // Strict Somali gate — always enforced (including send-anyway path).
-    try {
-      final language = await SomaliLanguageService.validate(text);
-      if (!mounted) {
-        return;
-      }
-
-      if (language['aiUnavailable'] == true) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Text check unavailable. Please try again."),
-          ),
-        );
-        setState(() => _isSending = false);
-        return;
-      }
-
-      if (language['is_somali'] != true) {
-        setState(() => _isSending = false);
-        final editText = await showSomaliLanguageWarning(context);
-        if (!mounted) return;
-        if (editText == true) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _commentFocusNode.requestFocus();
-          });
-        } else {
-          _commentController.clear();
-          _commentFocusNode.unfocus();
-        }
-        return;
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _isSending = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text("Text check unavailable. Please try again."),
-          ),
-        );
-      }
-      return;
-    }
-
     if (!skipBullyingCheck) {
       var proceedToSend = false;
       try {
@@ -778,6 +734,14 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
           userId: user.uid,
           text: text,
         ),
+      );
+    } on CommentSuspendedException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _pendingComments.removeWhere((c) => c['id'] == pendingId);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
       );
     } on FirebaseException catch (e) {
       if (!mounted) return;

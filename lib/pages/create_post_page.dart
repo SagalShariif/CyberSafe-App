@@ -263,6 +263,11 @@ class _CreatePostPageState extends State<CreatePostPage> {
       );
 
       Navigator.pushReplacementNamed(context, "/feed");
+    } on PostSuspendedException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message)),
+      );
     } on StorageUploadException catch (e) {
       debugPrint(
         'create_post StorageUploadException: code=${e.code}, message=${e.message}',

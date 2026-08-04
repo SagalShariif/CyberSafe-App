@@ -21,6 +21,16 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
     }
 
+    // True only when users/{auth.uid}.isSuspended is explicitly boolean true.
+    // Missing field or false => not suspended (active users unchanged).
+    function isSuspended() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.keys().hasAll(['isSuspended'])
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended is bool
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended == true;
+    }
+
     function onlySocialCounterFieldsChanged() {
       let allowed = ['likesCount', 'likes', 'likedBy', 'commentsCount'];
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(allowed);
@@ -135,7 +145,8 @@ service cloud.firestore {
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid;
+        && request.resource.data.userId == request.auth.uid
+        && !isSuspended();
 
       allow update: if isSignedIn() && (
         resource.data.userId == request.auth.uid
@@ -157,7 +168,8 @@ service cloud.firestore {
       allow read: if isSignedIn();
 
       allow create: if isSignedIn()
-        && request.resource.data.userId == request.auth.uid;
+        && request.resource.data.userId == request.auth.uid
+        && !isSuspended();
 
       allow update: if isSignedIn() && commentOwnerUpdateOk();
 

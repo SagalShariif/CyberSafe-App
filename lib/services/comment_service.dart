@@ -12,6 +12,14 @@ import 'notification_service.dart';
 
 import 'user_service.dart';
 
+class CommentSuspendedException implements Exception {
+  final String message;
+  const CommentSuspendedException(this.message);
+
+  @override
+  String toString() => message;
+}
+
 class CommentService {
   static const int commentsLimit = 100;
 
@@ -47,10 +55,17 @@ class CommentService {
   }) async {
     final stopwatch = Stopwatch()..start();
 
+    final db = FirebaseFirestore.instance;
+
+    final userDoc = await db.collection("users").doc(userId).get();
+    if (UserService.isSuspendedFromData(userDoc.data())) {
+      throw const CommentSuspendedException(
+        'Your account is suspended. You cannot comment.',
+      );
+    }
+
     final resolvedUserName =
         userName ?? await UserService.getDisplayName(userId);
-
-    final db = FirebaseFirestore.instance;
 
     final commentRef = db.collection("comments").doc();
 

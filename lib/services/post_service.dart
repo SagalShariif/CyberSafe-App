@@ -4,6 +4,15 @@ import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
 
 import 'supabase_storage_service.dart';
+import 'user_service.dart';
+
+class PostSuspendedException implements Exception {
+  final String message;
+  const PostSuspendedException(this.message);
+
+  @override
+  String toString() => message;
+}
 
 class PostService {
   final posts = FirebaseFirestore.instance.collection("posts");
@@ -74,6 +83,12 @@ class PostService {
 
     final userDoc = await users.doc(currentUser.uid).get();
     final userData = userDoc.data();
+
+    if (UserService.isSuspendedFromData(userData)) {
+      throw const PostSuspendedException(
+        'Your account is suspended. You cannot create posts.',
+      );
+    }
 
     String? fileUrl;
     if (mediaFile != null && fileName != null) {
