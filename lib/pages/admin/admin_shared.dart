@@ -162,6 +162,37 @@ class AdminPageScaffold extends StatelessWidget {
   }
 }
 
+/// Large rounded white panel used on admin detail pages.
+class AdminContentShell extends StatelessWidget {
+  final List<Widget> children;
+
+  const AdminContentShell({super.key, required this.children});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: adminBorder),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.04),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+}
+
 // ── Format / message helpers ─────────────────────────────────────────────────
 
 void showAdminMessage(

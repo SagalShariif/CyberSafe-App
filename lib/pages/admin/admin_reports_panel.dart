@@ -169,6 +169,12 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
           final reportedUserId = data['reportedUserId']?.toString() ??
               data['userId']?.toString() ??
               '';
+          final reporterId = data['reporterId']?.toString() ??
+              data['reportedBy']?.toString() ??
+              '';
+          final reason = data['reason']?.toString() ??
+              data['reportReason']?.toString() ??
+              '';
           final status = AdminService.moderationStatusOf(data);
           final preview =
               censored.isNotEmpty ? censored : 'No comment text available';
@@ -217,10 +223,16 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
                   spacing: 5,
                   runSpacing: 5,
                   children: [
+                    if (reporterId.isNotEmpty)
+                      adminIconMetaChip(
+                        Icons.person_search_outlined,
+                        'Reporter',
+                        reporterId,
+                      ),
                     if (reportedUserId.isNotEmpty)
                       adminIconMetaChip(
                         Icons.person_outline,
-                        'User',
+                        'Reported',
                         reportedUserId,
                       ),
                     if (postId != null)
@@ -234,6 +246,12 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
                         Icons.chat_bubble_outline,
                         'Comment',
                         commentId,
+                      ),
+                    if (reason.isNotEmpty)
+                      adminIconMetaChip(
+                        Icons.notes_outlined,
+                        'Reason',
+                        reason,
                       ),
                     adminIconMetaChip(
                       Icons.schedule,
@@ -250,14 +268,6 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    if (reportedUserId.isNotEmpty)
-                      adminActionButton(
-                        label: 'Open Profile',
-                        icon: Icons.person_outline,
-                        style: AdminActionStyle.primary,
-                        onPressed: () =>
-                            adminOpenProfile(context, reportedUserId),
-                      ),
                     if (postId != null)
                       adminActionButton(
                         label: 'Open Post',
@@ -265,6 +275,33 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
                         style: AdminActionStyle.primary,
                         onPressed: () => adminOpenPostSheet(context, postId),
                       ),
+                    adminActionButton(
+                      label: 'Find User',
+                      icon: Icons.search,
+                      style: AdminActionStyle.primary,
+                      onPressed: () async {
+                        var uid = reportedUserId;
+                        if (uid.isEmpty &&
+                            commentId != null &&
+                            commentId.isNotEmpty) {
+                          final comment = await FirebaseFirestore.instance
+                              .collection('comments')
+                              .doc(commentId)
+                              .get();
+                          uid = comment.data()?['userId']?.toString() ?? '';
+                        }
+                        if (!context.mounted) return;
+                        if (uid.isNotEmpty) {
+                          await adminOpenProfile(context, uid);
+                        } else {
+                          showAdminMessage(
+                            context,
+                            'Could not resolve reported user',
+                            isError: true,
+                          );
+                        }
+                      },
+                    ),
                     adminActionButton(
                       label: 'Confirm Violation',
                       icon: Icons.verified_outlined,
@@ -297,30 +334,6 @@ class _AdminReportsPanelState extends State<AdminReportsPanel> {
                       loading: _dismissingIds.contains(doc.id),
                       onPressed: () => _dismissReport(doc.id),
                     ),
-                    if (commentId != null && reportedUserId.isEmpty)
-                      adminActionButton(
-                        label: 'Find User',
-                        icon: Icons.search,
-                        style: AdminActionStyle.primary,
-                        onPressed: () async {
-                          final comment = await FirebaseFirestore.instance
-                              .collection('comments')
-                              .doc(commentId)
-                              .get();
-                          final uid =
-                              comment.data()?['userId']?.toString() ?? '';
-                          if (!context.mounted) return;
-                          if (uid.isNotEmpty) {
-                            await adminOpenProfile(context, uid);
-                          } else {
-                            showAdminMessage(
-                              context,
-                              'Could not resolve reported user',
-                              isError: true,
-                            );
-                          }
-                        },
-                      ),
                   ],
                 ),
               ],

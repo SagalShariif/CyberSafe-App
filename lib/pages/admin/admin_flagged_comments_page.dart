@@ -34,7 +34,11 @@ class AdminFlaggedCommentsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              AdminFlaggedCommentsPanel(wide: wide),
+              AdminContentShell(
+                children: [
+                  AdminFlaggedCommentsPanel(wide: wide),
+                ],
+              ),
             ],
           );
         },

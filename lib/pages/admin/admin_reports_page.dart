@@ -34,7 +34,11 @@ class AdminReportsPage extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              AdminReportsPanel(wide: wide),
+              AdminContentShell(
+                children: [
+                  AdminReportsPanel(wide: wide),
+                ],
+              ),
             ],
           );
         },

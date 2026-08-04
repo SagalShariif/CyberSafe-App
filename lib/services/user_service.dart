@@ -82,4 +82,8 @@ class UserService {
   ) async {
     await _users.doc(userId).update({'settings.$key': value});
   }
+
+  static bool isSuspendedFromData(Map<String, dynamic>? data) {
+    return data?['isSuspended'] == true;
+  }
 }

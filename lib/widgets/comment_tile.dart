@@ -51,6 +51,9 @@ class CommentTile extends StatelessWidget {
       "commentId": commentId,
       "commentText": comment["text"] ?? "",
       "reporterId": currentUser.uid,
+      "reportedUserId": comment["userId"]?.toString() ?? "",
+      "reason": "User reported comment",
+      "status": "pending",
       "reportedAt": FieldValue.serverTimestamp(),
     });
 

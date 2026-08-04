@@ -136,7 +136,7 @@ class _AdminStatisticsPageState extends State<AdminStatisticsPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Platform Statistics',
+                          'Statistics',
                           style: TextStyle(
                             fontSize: 24,
                             fontWeight: FontWeight.w800,
@@ -169,13 +169,20 @@ class _AdminStatisticsPageState extends State<AdminStatisticsPage> {
                 ],
               ),
               const SizedBox(height: 18),
-              _buildStatCards(constraints.maxWidth),
-              if (selectedStatisticsSection != null) ...[
-                const SizedBox(height: 22),
-                _buildDetailHeader(selectedStatisticsSection!),
-                const SizedBox(height: 12),
-              ],
-              _buildMountedDetails(wide: wide),
+              AdminContentShell(
+                children: [
+                  LayoutBuilder(
+                    builder: (context, inner) =>
+                        _buildStatCards(inner.maxWidth),
+                  ),
+                  if (selectedStatisticsSection != null) ...[
+                    const SizedBox(height: 22),
+                    _buildDetailHeader(selectedStatisticsSection!),
+                    const SizedBox(height: 12),
+                  ],
+                  _buildMountedDetails(wide: wide),
+                ],
+              ),
             ],
           );
         },
@@ -222,7 +229,7 @@ class _AdminStatisticsPageState extends State<AdminStatisticsPage> {
         onTap: () => _selectSection(StatisticsSection.comments),
       ),
       _StatSelectCard(
-        label: 'Flagged',
+        label: 'Flagged Comments',
         value: flagged,
         loading: _loadingStats && flagged == null,
         icon: Icons.flag_rounded,

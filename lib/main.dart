@@ -13,6 +13,10 @@ import 'pages/notifications_page.dart';
 import 'pages/friend_requests_page.dart';
 import 'pages/messages_page.dart';
 import 'pages/admin_page.dart';
+import 'pages/admin/admin_statistics_page.dart';
+import 'pages/admin/admin_high_risk_users_page.dart';
+import 'pages/admin/admin_flagged_comments_page.dart';
+import 'pages/admin/admin_reports_page.dart';
 import 'pages/activity_page.dart';
 import 'pages/settings_page.dart';
 import 'pages/live_moderation_page.dart';
@@ -73,6 +77,12 @@ class CyberSafeApp extends StatelessWidget {
             '/messages': (context) => const MessagesPage(),
             '/activity': (context) => const ActivityPage(),
             '/admin': (context) => const AdminPage(),
+            '/admin/statistics': (context) => const AdminStatisticsPage(),
+            '/admin/high-risk-users': (context) =>
+                const AdminHighRiskUsersPage(),
+            '/admin/flagged-comments': (context) =>
+                const AdminFlaggedCommentsPage(),
+            '/admin/reports': (context) => const AdminReportsPage(),
             '/settings': (context) => const SettingsPage(),
             '/live-moderation': (context) => const LiveModerationPage(),
             '/live': (context) => const LiveLobbyPage(),
