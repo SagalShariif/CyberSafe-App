@@ -7,6 +7,8 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../models/conversation_model.dart';
 import '../models/message_model.dart';
+import '../models/call_model.dart';
+import '../services/call_service.dart';
 import '../services/chat_service.dart';
 import '../services/friend_request_service.dart';
 import '../services/user_service.dart';
@@ -22,6 +24,7 @@ import '../widgets/responsive_app_shell.dart';
 import '../widgets/shared_post_message_bubble.dart';
 import '../widgets/voice_message_bubble.dart';
 import '../widgets/voice_recording_bar.dart';
+import 'outgoing_call_page.dart';
 import 'profile_page.dart';
 
 const _primaryPurple = Color(0xFF5548F5);
@@ -1304,6 +1307,7 @@ class _ChatPanelState extends State<ChatPanel> {
             otherUserName: widget.otherUserName,
             embedded: widget.embedded,
             onBack: widget.onBack,
+            canCall: _areFriends == true,
           ),
           Expanded(
             child: _MessagesStatusView(
@@ -1326,6 +1330,7 @@ class _ChatPanelState extends State<ChatPanel> {
               otherUserName: widget.otherUserName,
               embedded: widget.embedded,
               onBack: widget.onBack,
+              canCall: false,
             ),
             const Expanded(
               child: _MessagesStatusView(
@@ -1346,6 +1351,7 @@ class _ChatPanelState extends State<ChatPanel> {
             otherUserName: widget.otherUserName,
             embedded: widget.embedded,
             onBack: widget.onBack,
+            canCall: _areFriends == true,
           ),
           const Expanded(
             child: Center(
@@ -1363,6 +1369,7 @@ class _ChatPanelState extends State<ChatPanel> {
           otherUserName: widget.otherUserName,
           embedded: widget.embedded,
           onBack: widget.onBack,
+          canCall: _areFriends == true,
         ),
         Expanded(
           child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
@@ -1480,24 +1487,66 @@ class _ChatPanelState extends State<ChatPanel> {
   }
 }
 
-class _ChatHeader extends StatelessWidget {
+class _ChatHeader extends StatefulWidget {
   final String otherUserId;
   final String otherUserName;
   final bool embedded;
   final VoidCallback? onBack;
+  final bool canCall;
 
   const _ChatHeader({
     required this.otherUserId,
     required this.otherUserName,
     required this.embedded,
     this.onBack,
+    this.canCall = false,
   });
 
+  @override
+  State<_ChatHeader> createState() => _ChatHeaderState();
+}
+
+class _ChatHeaderState extends State<_ChatHeader> {
+  bool _startingCall = false;
+
   void _openProfile(BuildContext context) {
-    if (otherUserId.isEmpty) return;
-    Navigator.of(
-      context,
-    ).push(MaterialPageRoute(builder: (_) => ProfilePage(userId: otherUserId)));
+    if (widget.otherUserId.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => ProfilePage(userId: widget.otherUserId)),
+    );
+  }
+
+  Future<void> _startCall(String type) async {
+    if (_startingCall || !widget.canCall) return;
+    final callerId = FirebaseAuth.instance.currentUser?.uid;
+    if (callerId == null || callerId.isEmpty) return;
+
+    setState(() => _startingCall = true);
+    try {
+      final call = await CallService.startCall(
+        callerId: callerId,
+        receiverId: widget.otherUserId,
+        type: type,
+      );
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          fullscreenDialog: true,
+          builder: (_) => OutgoingCallPage(callId: call.id),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final message = e.toString().replaceFirst('Bad state: ', '').replaceFirst(
+        'StateError: ',
+        '',
+      );
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    } finally {
+      if (mounted) setState(() => _startingCall = false);
+    }
   }
 
   @override
@@ -1520,16 +1569,16 @@ class _ChatHeader extends StatelessWidget {
       ),
       child: Row(
         children: [
-          if (!embedded && onBack != null)
+          if (!widget.embedded && widget.onBack != null)
             IconButton(
               icon: const Icon(Icons.arrow_back),
-              onPressed: onBack,
+              onPressed: widget.onBack,
               color: colorScheme.onSurface,
             )
-          else if (embedded)
+          else if (widget.embedded)
             const SizedBox(width: 8),
           StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: UserService.userStream(otherUserId),
+            stream: UserService.userStream(widget.otherUserId),
             builder: (context, userSnap) {
               final userData = userSnap.data?.data();
               final avatarImage = profileImageProvider(
@@ -1545,8 +1594,8 @@ class _ChatHeader extends StatelessWidget {
                   backgroundImage: avatarImage,
                   child: avatarImage == null
                       ? Text(
-                          otherUserName.isNotEmpty
-                              ? otherUserName[0].toUpperCase()
+                          widget.otherUserName.isNotEmpty
+                              ? widget.otherUserName[0].toUpperCase()
                               : '?',
                           style: const TextStyle(
                             color: Colors.white,
@@ -1566,7 +1615,7 @@ class _ChatHeader extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    otherUserName,
+                    widget.otherUserName,
                     style: TextStyle(
                       fontWeight: FontWeight.w700,
                       fontSize: 16,
@@ -1584,6 +1633,28 @@ class _ChatHeader extends StatelessWidget {
               ),
             ),
           ),
+          if (widget.canCall) ...[
+            IconButton(
+              tooltip: 'Voice call',
+              onPressed: _startingCall
+                  ? null
+                  : () => _startCall(CallModel.typeVoice),
+              icon: Icon(
+                Icons.call_outlined,
+                color: colorScheme.onSurface,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Video call',
+              onPressed: _startingCall
+                  ? null
+                  : () => _startCall(CallModel.typeVideo),
+              icon: Icon(
+                Icons.videocam_outlined,
+                color: colorScheme.onSurface,
+              ),
+            ),
+          ],
         ],
       ),
     );

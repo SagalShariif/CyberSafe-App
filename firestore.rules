@@ -399,6 +399,103 @@ service cloud.firestore {
       allow update, delete: if isAdmin();
     }
 
+    // Friend voice/video call signaling (Stage 1 — no media fields).
+    match /calls/{callId} {
+      function callFriendshipIdFromCreate() {
+        let a = request.resource.data.callerId;
+        let b = request.resource.data.receiverId;
+        return a < b ? a + '_' + b : b + '_' + a;
+      }
+
+      function callParticipantIdsOk() {
+        let ids = request.resource.data.participantIds;
+        return ids is list
+          && ids.size() == 2
+          && request.resource.data.callerId in ids
+          && request.resource.data.receiverId in ids
+          && request.auth.uid in ids;
+      }
+
+      function isCallParticipant() {
+        return request.auth.uid in resource.data.participantIds;
+      }
+
+      function callImmutableFieldsUnchanged() {
+        return request.resource.data.callerId == resource.data.callerId
+          && request.resource.data.receiverId == resource.data.receiverId
+          && request.resource.data.participantIds == resource.data.participantIds
+          && request.resource.data.type == resource.data.type
+          && request.resource.data.roomName == resource.data.roomName
+          && request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      function validCallStatusTransition() {
+        let from = resource.data.status;
+        let to = request.resource.data.status;
+        return (
+          (
+            from == 'ringing'
+            && to == 'accepted'
+            && request.auth.uid == resource.data.receiverId
+            && request.resource.data.answeredAt is timestamp
+          )
+          || (
+            from == 'ringing'
+            && to == 'declined'
+            && request.auth.uid == resource.data.receiverId
+            && request.resource.data.endedAt is timestamp
+          )
+          || (
+            from == 'ringing'
+            && to == 'ended'
+            && request.auth.uid == resource.data.callerId
+            && request.resource.data.endedAt is timestamp
+            && request.resource.data.endedBy == request.auth.uid
+          )
+          || (
+            from == 'accepted'
+            && to == 'ended'
+            && isCallParticipant()
+            && request.resource.data.endedAt is timestamp
+            && request.resource.data.endedBy == request.auth.uid
+          )
+        );
+      }
+
+      allow get: if isSignedIn()
+        && request.auth.uid in resource.data.participantIds;
+
+      allow list: if isSignedIn()
+        && (
+          resource.data.receiverId == request.auth.uid
+          || resource.data.callerId == request.auth.uid
+          || request.auth.uid in resource.data.participantIds
+        );
+
+      allow create: if isSignedIn()
+        && request.resource.data.callerId == request.auth.uid
+        && request.resource.data.receiverId is string
+        && request.resource.data.receiverId != request.auth.uid
+        && callParticipantIdsOk()
+        && request.resource.data.status == 'ringing'
+        && request.resource.data.type in ['voice', 'video']
+        && request.resource.data.roomName is string
+        && request.resource.data.roomName.matches('call_.*')
+        && request.resource.data.answeredAt == null
+        && request.resource.data.endedAt == null
+        && request.resource.data.endedBy == null
+        && exists(
+          /databases/$(database)/documents/friendships/$(callFriendshipIdFromCreate())
+        );
+
+      allow update: if isSignedIn()
+        && isCallParticipant()
+        && callImmutableFieldsUnchanged()
+        && validCallStatusTransition();
+
+      allow delete: if false;
+    }
+
     // Social Live Lobby sessions + WebRTC signaling (Phase 2).
 
     function onlyLiveViewerCountChanged() {

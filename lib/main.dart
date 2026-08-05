@@ -25,6 +25,9 @@ import 'pages/safety_warnings_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
 import 'utils/post_navigation.dart';
+import 'widgets/incoming_call_host.dart';
+
+final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -64,9 +67,16 @@ class CyberSafeApp extends StatelessWidget {
         return MaterialApp(
           title: 'CyberSafe',
           debugShowCheckedModeBanner: false,
+          navigatorKey: appNavigatorKey,
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
           themeMode: ThemeController.instance.themeMode,
+          builder: (context, child) {
+            return IncomingCallHost(
+              navigatorKey: appNavigatorKey,
+              child: child ?? const SizedBox.shrink(),
+            );
+          },
           home: const AuthGate(),
           routes: {
             '/login': (context) => const AuthGate(),
