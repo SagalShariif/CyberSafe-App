@@ -143,10 +143,18 @@ service cloud.firestore {
       // Per-user hidden feed posts ("Not interested").
       match /hiddenPosts/{postId} {
         allow read: if isOwner(userId);
+
         allow create: if isOwner(userId)
-          && request.resource.data.keys().hasAll(['postId', 'hiddenAt'])
-          && request.resource.data.postId == postId;
-        allow update: if false;
+          && request.resource.data.postId == postId
+          && request.resource.data.hiddenAt is timestamp
+          && (!('postAuthorId' in request.resource.data)
+              || request.resource.data.postAuthorId is string);
+
+        // Allow owner overwrite/merge of their own hide record.
+        allow update: if isOwner(userId)
+          && request.resource.data.postId == postId
+          && request.resource.data.hiddenAt is timestamp;
+
         allow delete: if isOwner(userId);
       }
     }

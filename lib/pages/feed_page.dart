@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../services/hidden_posts_service.dart';
 import '../services/post_service.dart';
-import '../services/user_service.dart';
 import '../widgets/responsive_app_shell.dart';
 import '../widgets/create_post_box.dart';
 import '../widgets/post_card.dart';
@@ -16,16 +16,24 @@ class FeedPage extends StatefulWidget {
 }
 
 class _FeedPageState extends State<FeedPage> {
-  final Set<String> _localHiddenPostIds = <String>{};
+  final ScrollController _scrollController = ScrollController();
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _postsStream;
+  final HiddenPostsService _hiddenPosts = HiddenPostsService.instance;
 
-  void _onPostHidden(String postId) {
-    if (_localHiddenPostIds.contains(postId)) return;
-    setState(() => _localHiddenPostIds.add(postId));
+  @override
+  void initState() {
+    super.initState();
+    _postsStream = PostService.feedPostsStream();
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid != null) {
+      _hiddenPosts.ensureListening(uid);
+    }
   }
 
-  void _onPostUnhidden(String postId) {
-    if (!_localHiddenPostIds.contains(postId)) return;
-    setState(() => _localHiddenPostIds.remove(postId));
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
   }
 
   @override
@@ -50,7 +58,7 @@ class _FeedPageState extends State<FeedPage> {
       child: Container(
         color: theme.scaffoldBackgroundColor,
         child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-          stream: PostService().getPosts(),
+          stream: _postsStream,
           builder: (context, snapshot) {
             if (snapshot.hasError) {
               return Center(
@@ -123,16 +131,10 @@ class _FeedPageState extends State<FeedPage> {
               );
             }
 
-            return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-              stream: UserService.hiddenPostsStream(user.uid),
-              builder: (context, hiddenSnapshot) {
-                final hiddenIds = <String>{..._localHiddenPostIds};
-                if (hiddenSnapshot.hasData) {
-                  for (final doc in hiddenSnapshot.data!.docs) {
-                    hiddenIds.add(doc.id);
-                  }
-                }
-
+            return ListenableBuilder(
+              listenable: _hiddenPosts,
+              builder: (context, _) {
+                final hiddenIds = _hiddenPosts.hiddenIds;
                 final posts = snapshot.data!.docs
                     .where((doc) => !hiddenIds.contains(doc.id))
                     .toList();
@@ -142,6 +144,7 @@ class _FeedPageState extends State<FeedPage> {
                     ResponsiveAppShell.desktopBreakpoint;
 
                 return SingleChildScrollView(
+                  controller: _scrollController,
                   child: Align(
                     alignment: Alignment.topCenter,
                     child: ConstrainedBox(
@@ -180,7 +183,9 @@ class _FeedPageState extends State<FeedPage> {
                             const SizedBox(height: 16),
                             if (posts.isEmpty)
                               Padding(
-                                padding: const EdgeInsets.symmetric(vertical: 32),
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 32,
+                                ),
                                 child: Text(
                                   "No posts to show",
                                   textAlign: TextAlign.center,
@@ -197,15 +202,11 @@ class _FeedPageState extends State<FeedPage> {
                                 itemCount: posts.length,
                                 itemBuilder: (context, index) {
                                   final doc = posts[index];
-                                  final post = doc.data();
-
                                   return PostCard(
                                     key: ValueKey(doc.id),
                                     postId: doc.id,
-                                    post: post,
+                                    post: doc.data(),
                                     canManage: false,
-                                    onPostHidden: _onPostHidden,
-                                    onPostUnhidden: _onPostUnhidden,
                                   );
                                 },
                               ),

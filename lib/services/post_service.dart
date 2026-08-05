@@ -135,12 +135,18 @@ class PostService {
   static const int feedLimit = 50;
   static const int profilePostsLimit = 100;
 
-  Stream<QuerySnapshot<Map<String, dynamic>>> getPosts() {
-    return posts
+  static Stream<QuerySnapshot<Map<String, dynamic>>>? _feedPostsStream;
+
+  /// Cached feed stream so FeedPage rebuilds do not resubscribe.
+  static Stream<QuerySnapshot<Map<String, dynamic>>> feedPostsStream() {
+    return _feedPostsStream ??= FirebaseFirestore.instance
+        .collection("posts")
         .orderBy("createdAt", descending: true)
         .limit(feedLimit)
         .snapshots();
   }
+
+  Stream<QuerySnapshot<Map<String, dynamic>>> getPosts() => feedPostsStream();
 
   static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
   _userPostsStreams = {};

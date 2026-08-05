@@ -279,6 +279,82 @@ class ChatService {
     return messageRef.id;
   }
 
+  /// Sends a structured shared-post message; reuses [conversationDocId].
+  static Future<String> sendSharedPostMessage({
+    required String conversationDocId,
+    required String senderId,
+    required String receiverId,
+    required String postId,
+    required String sharedBy,
+    String? textPreview,
+    String? mediaUrl,
+    String? mediaType,
+    String? authorId,
+    String? authorName,
+  }) async {
+    if (senderId == receiverId) {
+      debugPrint(
+        'ChatService.sendSharedPostMessage: blocked self-message senderId=$senderId',
+      );
+      return '';
+    }
+
+    await _requireFriendship(senderId, receiverId);
+
+    final stopwatch = Stopwatch()..start();
+    final db = FirebaseFirestore.instance;
+    final convRef = _conversations.doc(conversationDocId);
+    final messageRef = convRef.collection("messages").doc();
+    final previewText = (textPreview ?? '').trim();
+    final lastMessage = previewText.isNotEmpty
+        ? (previewText.length > 80
+              ? 'Shared a post: ${previewText.substring(0, 80)}…'
+              : 'Shared a post: $previewText')
+        : 'Shared a post';
+
+    try {
+      await db.runTransaction((transaction) async {
+        final convSnap = await transaction.get(convRef);
+        final unread = Map<String, dynamic>.from(
+          convSnap.data()?["unreadCounts"] as Map<String, dynamic>? ?? {},
+        );
+        unread[receiverId] = ((unread[receiverId] as num?)?.toInt() ?? 0) + 1;
+
+        transaction.set(messageRef, {
+          "conversationId": conversationDocId,
+          "type": "shared_post",
+          "senderId": senderId,
+          "receiverId": receiverId,
+          "postId": postId,
+          "sharedBy": sharedBy,
+          "text": lastMessage,
+          "textPreview": previewText,
+          if (mediaUrl != null && mediaUrl.isNotEmpty) "mediaUrl": mediaUrl,
+          if (mediaType != null && mediaType.isNotEmpty) "mediaType": mediaType,
+          if (authorId != null && authorId.isNotEmpty) "authorId": authorId,
+          if (authorName != null && authorName.isNotEmpty)
+            "authorName": authorName,
+          "createdAt": FieldValue.serverTimestamp(),
+          "isRead": false,
+        });
+
+        transaction.update(convRef, {
+          "lastMessage": lastMessage,
+          "lastMessageSenderId": senderId,
+          "lastMessageAt": FieldValue.serverTimestamp(),
+          "unreadCounts": unread,
+        });
+      });
+    } catch (e, st) {
+      debugPrint('ChatService.sendSharedPostMessage ERROR: $e');
+      debugPrint('$st');
+      rethrow;
+    }
+
+    logOperationTiming('ChatService.sendSharedPostMessage', stopwatch);
+    return messageRef.id;
+  }
+
   static const String voiceLastMessagePreview = 'Voice message';
 
   /// Uploads voice audio to Supabase, persists a Firestore voice message,

@@ -7,18 +7,19 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../services/comment_service.dart';
+import '../services/hidden_posts_service.dart';
 import '../services/like_service.dart';
 import '../services/post_service.dart';
 import '../services/user_service.dart';
 import '../services/bullying_service.dart';
 import '../utils/media_helpers.dart';
-import '../utils/post_navigation.dart';
 import '../pages/profile_page.dart';
 import '../pages/user_list_page.dart';
 import '../utils/firestore_debug.dart';
 import '../widgets/bullying_rewrite_sheet.dart';
 import 'comment_tile.dart';
 import 'feed_video_player.dart';
+import 'share_post_sheet.dart';
 
 String formatPostTime(dynamic timestamp) {
   if (timestamp == null) return "Just now";
@@ -231,43 +232,62 @@ class PostCard extends StatelessWidget {
     final currentUser = FirebaseAuth.instance.currentUser;
     if (currentUser == null) return;
 
+    final authorId =
+        PostService.authorIdFromPost(post) ?? post["userId"]?.toString();
+    final hiddenPosts = HiddenPostsService.instance;
+
+    // Immediate local hide (Feed listens to HiddenPostsService).
     onPostHidden?.call(postId);
 
     try {
-      await UserService.hidePost(userId: currentUser.uid, postId: postId);
+      await hiddenPosts.hidePost(postId: postId, postAuthorId: authorId);
+    } on FirebaseException catch (e) {
+      onPostUnhidden?.call(postId);
+      if (!context.mounted) return;
+      final hint = e.code == 'permission-denied'
+          ? ' Permission denied — deploy firestore.rules for hiddenPosts.'
+          : '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not hide post.$hint')),
+      );
+      return;
     } catch (_) {
       onPostUnhidden?.call(postId);
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Could not hide post")),
+        const SnackBar(content: Text('Could not hide post')),
       );
       return;
     }
 
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text("Post hidden. You'll see fewer posts like this."),
+      SnackBar(
+        content: const Text(
+          "Post hidden. You'll see fewer posts like this.",
+        ),
+        action: SnackBarAction(
+          label: "Undo",
+          onPressed: () async {
+            onPostUnhidden?.call(postId);
+            try {
+              await hiddenPosts.unhidePost(postId: postId);
+            } catch (_) {
+              onPostHidden?.call(postId);
+              // Service already restores local hide on failure.
+            }
+          },
+        ),
       ),
     );
   }
 
   Future<void> sharePost(BuildContext context) async {
-    try {
-      final url = buildPostShareUrl(postId);
-      await Clipboard.setData(ClipboardData(text: url));
-    } catch (_) {
-      if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text("Could not copy post link")),
-      );
-      return;
-    }
-
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(
+    await SharePostSheet.show(
       context,
-    ).showSnackBar(const SnackBar(content: Text("Post link copied")));
+      postId: postId,
+      post: post,
+    );
   }
 
   @override

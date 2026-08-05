@@ -218,10 +218,19 @@ class FriendRequestService {
   }
 
   /// Friendships that include [userId].
+  static final Map<String, Stream<QuerySnapshot<Map<String, dynamic>>>>
+  _friendshipsStreams = {};
+
+  /// Cached per user so share sheets / friends tabs reuse one listener.
   static Stream<QuerySnapshot<Map<String, dynamic>>> friendshipsStream(
     String userId,
   ) {
-    return _friendships.where('userIds', arrayContains: userId).snapshots();
+    if (userId.isEmpty) {
+      return const Stream<QuerySnapshot<Map<String, dynamic>>>.empty();
+    }
+    return _friendshipsStreams.putIfAbsent(userId, () {
+      return _friendships.where('userIds', arrayContains: userId).snapshots();
+    });
   }
 
   static final Map<String, Stream<int>> _pendingIncomingCountStreams = {};

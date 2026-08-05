@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../pages/feed_page.dart';
 import '../pages/login_page.dart';
+import '../services/hidden_posts_service.dart';
 import '../theme/app_theme.dart';
 
 /// Routes the app based on [FirebaseAuth.instance.authStateChanges] so a
@@ -24,9 +25,16 @@ class AuthGate extends StatelessWidget {
         }
 
         if (snapshot.hasData) {
+          final uid = snapshot.data!.uid;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            HiddenPostsService.instance.ensureListening(uid);
+          });
           return const FeedPage();
         }
 
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          HiddenPostsService.instance.clear();
+        });
         return const LoginPage();
       },
     );

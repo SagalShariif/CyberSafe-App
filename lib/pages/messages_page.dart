@@ -19,6 +19,7 @@ import '../widgets/bullying_rewrite_sheet.dart';
 import '../widgets/conversation_tile.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/responsive_app_shell.dart';
+import '../widgets/shared_post_message_bubble.dart';
 import '../widgets/voice_message_bubble.dart';
 import '../widgets/voice_recording_bar.dart';
 import 'profile_page.dart';
@@ -1446,6 +1447,14 @@ class _ChatPanelState extends State<ChatPanel> {
                           );
                         }
 
+                        if (item.isSharedPost && item.messageRef != null) {
+                          return SharedPostMessageBubble(
+                            message: item.messageRef!,
+                            isMine: isMine,
+                            timeLabel: formatMessageTime(item.createdAt),
+                          );
+                        }
+
                         return MessageBubble(
                           text: item.text,
                           isMine: isMine,
@@ -1761,6 +1770,7 @@ class _ChatListItem {
   final bool failed;
   final bool isPending;
   final bool isVoice;
+  final bool isSharedPost;
   final String? audioUrl;
   final String? audioStoragePath;
   final int? durationMs;
@@ -1776,6 +1786,7 @@ class _ChatListItem {
     this.failed = false,
     this.isPending = false,
     this.isVoice = false,
+    this.isSharedPost = false,
     this.audioUrl,
     this.audioStoragePath,
     this.durationMs,
@@ -1805,6 +1816,7 @@ class _ChatListItem {
       createdAt: message.createdAt,
       isBullying: message.isBullying,
       isVoice: message.isVoice,
+      isSharedPost: message.isSharedPost,
       audioUrl: message.audioUrl,
       audioStoragePath: message.audioStoragePath,
       durationMs: message.durationMs,

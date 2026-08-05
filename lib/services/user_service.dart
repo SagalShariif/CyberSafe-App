@@ -90,20 +90,4 @@ class UserService {
   static CollectionReference<Map<String, dynamic>> hiddenPosts(String userId) {
     return _users.doc(userId).collection("hiddenPosts");
   }
-
-  static Stream<QuerySnapshot<Map<String, dynamic>>> hiddenPostsStream(
-    String userId,
-  ) {
-    return hiddenPosts(userId).snapshots();
-  }
-
-  static Future<void> hidePost({
-    required String userId,
-    required String postId,
-  }) async {
-    await hiddenPosts(userId).doc(postId).set({
-      "postId": postId,
-      "hiddenAt": FieldValue.serverTimestamp(),
-    });
-  }
 }
