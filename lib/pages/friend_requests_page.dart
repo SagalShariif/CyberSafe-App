@@ -155,40 +155,30 @@ class _IncomingTabState extends State<_IncomingTab> {
             if (senderId.isEmpty) return const SizedBox.shrink();
             final busy = _busyUserId == senderId;
 
-            return _FriendUserTile(
-              otherUserId: senderId,
-              actions: busy
-                  ? const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      ),
-                    )
-                  : _IncomingActions(
-                      onAccept: () => _runAction(
-                        otherUserId: senderId,
-                        action: () => FriendRequestService.acceptRequest(
-                          currentUserId: widget.userId,
-                          otherUserId: senderId,
-                        ),
-                      ),
-                      onDecline: () => _runAction(
-                        otherUserId: senderId,
-                        action: () => FriendRequestService.declineRequest(
-                          currentUserId: widget.userId,
-                          otherUserId: senderId,
-                        ),
-                      ),
-                      onViewProfile: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => ProfilePage(userId: senderId),
-                          ),
-                        );
-                      },
-                    ),
+            return _IncomingFriendRequestTile(
+              senderId: senderId,
+              busy: busy,
+              onAccept: () => _runAction(
+                otherUserId: senderId,
+                action: () => FriendRequestService.acceptRequest(
+                  currentUserId: widget.userId,
+                  otherUserId: senderId,
+                ),
+              ),
+              onDecline: () => _runAction(
+                otherUserId: senderId,
+                action: () => FriendRequestService.declineRequest(
+                  currentUserId: widget.userId,
+                  otherUserId: senderId,
+                ),
+              ),
+              onViewProfile: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ProfilePage(userId: senderId),
+                  ),
+                );
+              },
             );
           },
         );
@@ -394,6 +384,352 @@ class _FriendsTab extends StatelessWidget {
           },
         );
       },
+    );
+  }
+}
+
+/// Incoming request card with optional flagged-user safety warning.
+class _IncomingFriendRequestTile extends StatelessWidget {
+  final String senderId;
+  final bool busy;
+  final Future<void> Function() onAccept;
+  final Future<void> Function() onDecline;
+  final VoidCallback onViewProfile;
+
+  const _IncomingFriendRequestTile({
+    required this.senderId,
+    required this.busy,
+    required this.onAccept,
+    required this.onDecline,
+    required this.onViewProfile,
+  });
+
+  Future<void> _handleAccept(
+    BuildContext context,
+    PublicUserRiskSummary risk,
+  ) async {
+    if (risk.isFlagged) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Accept friend request?'),
+          content: const Text(
+            'This user has safety warnings or confirmed violations. '
+            'Do you still want to accept this request?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF5548F5),
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Accept Anyway'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
+    }
+    await onAccept();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isNarrow =
+        MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
+
+    return Material(
+      color: colorScheme.surface,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: const Color(0xFF5548F5).withValues(alpha: 0.18),
+          ),
+          color: colorScheme.surface,
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 12 : 14,
+          vertical: isNarrow ? 10 : 12,
+        ),
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: UserService.userStream(senderId),
+          builder: (context, userSnap) {
+            final userData = userSnap.data?.data();
+            final missing =
+                userSnap.hasData && !(userSnap.data?.exists ?? false);
+            final risk = UserService.publicRiskSummaryFromData(userData);
+            final fullName = userData?['fullName']?.toString() ?? '';
+            final username = userData?['username']?.toString() ?? '';
+            final email = userData?['email']?.toString() ?? '';
+            final displayName = missing
+                ? 'Deleted user'
+                : (fullName.isNotEmpty
+                    ? fullName
+                    : (username.isNotEmpty ? username : 'User'));
+            final subtitle = username.isNotEmpty
+                ? '@$username'
+                : (email.isNotEmpty ? email : '');
+            final avatarImage = profileImageProvider(
+              profileImageUrl: userData?['profileImageUrl']?.toString(),
+              profileImageBase64: userData?['profileImageBase64']?.toString(),
+            );
+
+            final avatar = GestureDetector(
+              onTap: onViewProfile,
+              child: CircleAvatar(
+                radius: isNarrow ? 22 : 24,
+                backgroundColor: const Color(0xFF5548F5),
+                backgroundImage: avatarImage,
+                child: avatarImage == null
+                    ? Text(
+                        displayName.isNotEmpty
+                            ? displayName[0].toUpperCase()
+                            : '?',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                        ),
+                      )
+                    : null,
+              ),
+            );
+
+            final nameBlock = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: isNarrow ? 15 : 16,
+                          color: colorScheme.onSurface,
+                        ),
+                      ),
+                    ),
+                    if (risk.isSuspended) ...[
+                      const SizedBox(width: 6),
+                      const _SuspendedBadge(),
+                    ],
+                  ],
+                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            );
+
+            final actions = busy
+                ? const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  )
+                : _IncomingActions(
+                    onAccept: () {
+                      _handleAccept(context, risk);
+                    },
+                    onDecline: () {
+                      onDecline();
+                    },
+                    onViewProfile: onViewProfile,
+                  );
+
+            final header = isNarrow
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            nameBlock,
+                            const SizedBox(height: 8),
+                            actions,
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 12),
+                      Expanded(child: nameBlock),
+                      const SizedBox(width: 8),
+                      actions,
+                    ],
+                  );
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                const SizedBox(height: 10),
+                if (risk.isFlagged) ...[
+                  _FlaggedUserWarningBanner(risk: risk),
+                  const SizedBox(height: 8),
+                ],
+                _PublicRiskSummaryRow(risk: risk),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _SuspendedBadge extends StatelessWidget {
+  const _SuspendedBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFB91C1C).withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(
+          color: const Color(0xFFB91C1C).withValues(alpha: 0.35),
+        ),
+      ),
+      child: const Text(
+        'Suspended',
+        style: TextStyle(
+          color: Color(0xFFB91C1C),
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class _FlaggedUserWarningBanner extends StatelessWidget {
+  final PublicUserRiskSummary risk;
+
+  const _FlaggedUserWarningBanner({required this.risk});
+
+  @override
+  Widget build(BuildContext context) {
+    final message = risk.warningMessage ??
+        'Warning: This user has repeated confirmed bullying violations.';
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFB45309).withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: const Color(0xFFB45309).withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(
+            Icons.warning_amber_rounded,
+            size: 18,
+            color: Color(0xFFB45309),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Warning: $message',
+              style: const TextStyle(
+                color: Color(0xFF92400E),
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                height: 1.35,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PublicRiskSummaryRow extends StatelessWidget {
+  final PublicUserRiskSummary risk;
+
+  const _PublicRiskSummaryRow({required this.risk});
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final muted = colorScheme.onSurfaceVariant;
+
+    Widget chip(String label, String value) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: '$label: ',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: muted,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              TextSpan(
+                text: value,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: colorScheme.onSurface,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        chip('Risk', risk.riskLevel),
+        chip('Violations', '${risk.bullyingViolationCount}'),
+        chip('Warnings', '${risk.warningCount}'),
+        chip('Status', risk.isSuspended ? 'Suspended' : 'Active'),
+      ],
     );
   }
 }
