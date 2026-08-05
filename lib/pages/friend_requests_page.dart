@@ -6,6 +6,9 @@ import '../services/friend_request_service.dart';
 import '../services/user_service.dart';
 import '../utils/firestore_debug.dart';
 import '../utils/media_helpers.dart';
+import '../utils/messaging_gate.dart';
+import '../utils/public_safety.dart';
+import '../widgets/public_safety_badge.dart';
 import '../widgets/responsive_app_shell.dart';
 import 'profile_page.dart';
 
@@ -86,37 +89,25 @@ class _IncomingTab extends StatefulWidget {
   State<_IncomingTab> createState() => _IncomingTabState();
 }
 
-class _IncomingTabState extends State<_IncomingTab> {
-  String? _busyUserId;
+class _IncomingTabState extends State<_IncomingTab>
+    with AutomaticKeepAliveClientMixin {
+  late final Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+  _incomingStream;
 
-  Future<void> _runAction({
-    required String otherUserId,
-    required Future<void> Function() action,
-  }) async {
-    if (_busyUserId != null) return;
-    setState(() => _busyUserId = otherUserId);
-    try {
-      await action();
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            e is StateError
-                ? e.message
-                : 'Something went wrong. Please try again.',
-          ),
-        ),
-      );
-    } finally {
-      if (mounted) setState(() => _busyUserId = null);
-    }
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _incomingStream = FriendRequestService.incomingPendingStream(widget.userId);
   }
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-      stream: FriendRequestService.incomingPendingStream(widget.userId),
+      stream: _incomingStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           logFirestoreStreamError(
@@ -148,37 +139,16 @@ class _IncomingTabState extends State<_IncomingTab> {
                 : 16,
           ),
           itemCount: docs.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
             final data = docs[index].data();
             final senderId = data['senderId']?.toString() ?? '';
             if (senderId.isEmpty) return const SizedBox.shrink();
-            final busy = _busyUserId == senderId;
 
             return _IncomingFriendRequestTile(
+              key: ValueKey(senderId),
               senderId: senderId,
-              busy: busy,
-              onAccept: () => _runAction(
-                otherUserId: senderId,
-                action: () => FriendRequestService.acceptRequest(
-                  currentUserId: widget.userId,
-                  otherUserId: senderId,
-                ),
-              ),
-              onDecline: () => _runAction(
-                otherUserId: senderId,
-                action: () => FriendRequestService.declineRequest(
-                  currentUserId: widget.userId,
-                  otherUserId: senderId,
-                ),
-              ),
-              onViewProfile: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => ProfilePage(userId: senderId),
-                  ),
-                );
-              },
+              currentUserId: widget.userId,
             );
           },
         );
@@ -196,8 +166,19 @@ class _SentTab extends StatefulWidget {
   State<_SentTab> createState() => _SentTabState();
 }
 
-class _SentTabState extends State<_SentTab> {
+class _SentTabState extends State<_SentTab> with AutomaticKeepAliveClientMixin {
   String? _busyUserId;
+  late final Stream<List<QueryDocumentSnapshot<Map<String, dynamic>>>>
+  _outgoingStream;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _outgoingStream = FriendRequestService.outgoingPendingStream(widget.userId);
+  }
 
   Future<void> _cancel(String otherUserId) async {
     final confirmed = await showDialog<bool>(
@@ -244,8 +225,9 @@ class _SentTabState extends State<_SentTab> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return StreamBuilder<List<QueryDocumentSnapshot<Map<String, dynamic>>>>(
-      stream: FriendRequestService.outgoingPendingStream(widget.userId),
+      stream: _outgoingStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           logFirestoreStreamError(
@@ -272,7 +254,7 @@ class _SentTabState extends State<_SentTab> {
         return ListView.separated(
           padding: const EdgeInsets.all(16),
           itemCount: docs.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
             final data = docs[index].data();
             final receiverId = data['receiverId']?.toString() ?? '';
@@ -280,8 +262,10 @@ class _SentTabState extends State<_SentTab> {
             final busy = _busyUserId == receiverId;
 
             return _FriendUserTile(
+              key: ValueKey('sent-$receiverId'),
               otherUserId: receiverId,
               subtitleOverride: 'Request Sent',
+              showPublicSafety: true,
               actions: busy
                   ? const Padding(
                       padding: EdgeInsets.all(8),
@@ -309,26 +293,50 @@ class _SentTabState extends State<_SentTab> {
   }
 }
 
-class _FriendsTab extends StatelessWidget {
+class _FriendsTab extends StatefulWidget {
   final String userId;
 
   const _FriendsTab({required this.userId});
+
+  @override
+  State<_FriendsTab> createState() => _FriendsTabState();
+}
+
+class _FriendsTabState extends State<_FriendsTab>
+    with AutomaticKeepAliveClientMixin {
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _friendshipsStream;
+  final Set<String> _locallyRemovedFriendshipIds = <String>{};
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void initState() {
+    super.initState();
+    _friendshipsStream = FriendRequestService.friendshipsStream(widget.userId);
+  }
 
   String _otherUserId(Map<String, dynamic> data) {
     final userIds = data['userIds'];
     if (userIds is List) {
       for (final id in userIds) {
         final value = id?.toString() ?? '';
-        if (value.isNotEmpty && value != userId) return value;
+        if (value.isNotEmpty && value != widget.userId) return value;
       }
     }
     return '';
   }
 
+  void _onFriendRemoved(String friendshipId) {
+    if (!mounted) return;
+    setState(() => _locallyRemovedFriendshipIds.add(friendshipId));
+  }
+
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-      stream: FriendRequestService.friendshipsStream(userId),
+      stream: _friendshipsStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           logFirestoreStreamError(
@@ -348,6 +356,9 @@ class _FriendsTab extends StatelessWidget {
         }
 
         final docs = [...(snapshot.data?.docs ?? const [])];
+        docs.removeWhere(
+          (doc) => _locallyRemovedFriendshipIds.contains(doc.id),
+        );
         docs.sort((a, b) {
           final aTs = a.data()['createdAt'];
           final bTs = b.data()['createdAt'];
@@ -364,22 +375,18 @@ class _FriendsTab extends StatelessWidget {
         return ListView.separated(
           padding: const EdgeInsets.all(16),
           itemCount: docs.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 8),
+          separatorBuilder: (_, __) => const SizedBox(height: 10),
           itemBuilder: (context, index) {
-            final otherUserId = _otherUserId(docs[index].data());
+            final friendshipDoc = docs[index];
+            final otherUserId = _otherUserId(friendshipDoc.data());
             if (otherUserId.isEmpty) return const SizedBox.shrink();
 
-            return _FriendUserTile(
+            return _AcceptedFriendTile(
+              key: ValueKey('friend-${friendshipDoc.id}'),
+              currentUserId: widget.userId,
               otherUserId: otherUserId,
-              actions: _ViewProfileAction(
-                onViewProfile: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => ProfilePage(userId: otherUserId),
-                    ),
-                  );
-                },
-              ),
+              friendshipDocId: friendshipDoc.id,
+              onRemoved: () => _onFriendRemoved(friendshipDoc.id),
             );
           },
         );
@@ -388,26 +395,412 @@ class _FriendsTab extends StatelessWidget {
   }
 }
 
-/// Incoming request card with optional flagged-user safety warning.
-class _IncomingFriendRequestTile extends StatelessWidget {
-  final String senderId;
-  final bool busy;
-  final Future<void> Function() onAccept;
-  final Future<void> Function() onDecline;
-  final VoidCallback onViewProfile;
+/// Accepted friend card with View Profile, Message, and Unfriend.
+class _AcceptedFriendTile extends StatefulWidget {
+  final String currentUserId;
+  final String otherUserId;
+  final String friendshipDocId;
+  final VoidCallback onRemoved;
 
-  const _IncomingFriendRequestTile({
-    required this.senderId,
-    required this.busy,
-    required this.onAccept,
-    required this.onDecline,
-    required this.onViewProfile,
+  const _AcceptedFriendTile({
+    super.key,
+    required this.currentUserId,
+    required this.otherUserId,
+    required this.friendshipDocId,
+    required this.onRemoved,
   });
 
-  Future<void> _handleAccept(
-    BuildContext context,
-    PublicUserRiskSummary risk,
-  ) async {
+  @override
+  State<_AcceptedFriendTile> createState() => _AcceptedFriendTileState();
+}
+
+class _AcceptedFriendTileState extends State<_AcceptedFriendTile> {
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userStream;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _userStream = UserService.userStream(widget.otherUserId);
+  }
+
+  String _errorMessage(Object e) {
+    if (e is StateError) return e.message;
+    if (e is FirebaseException) {
+      final code = e.code;
+      final message = e.message?.trim();
+      if (code == 'permission-denied') {
+        return 'Permission denied while unfriending. '
+            'Deploy the updated Firestore rules, then try again.'
+            '${message != null && message.isNotEmpty ? ' ($message)' : ''}';
+      }
+      if (message != null && message.isNotEmpty) {
+        return '[$code] $message';
+      }
+      return 'Unfriend failed [$code].';
+    }
+    return e.toString();
+  }
+
+  Future<void> _confirmUnfriend(String displayName) async {
+    if (_busy) return;
+
+    debugPrint(
+      'Unfriend button tapped currentUserId=${widget.currentUserId} '
+      'friendUserId=${widget.otherUserId} '
+      'friendshipDocId=${widget.friendshipDocId}',
+    );
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Unfriend $displayName?'),
+        content: const Text(
+          'You will no longer appear in each other’s friends lists. '
+          'You can send a new request later.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFFB91C1C),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Unfriend'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      debugPrint('Unfriend cancelled or widget unmounted');
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      await FriendRequestService.unfriend(
+        currentUserId: widget.currentUserId,
+        otherUserId: widget.otherUserId,
+        friendshipDocId: widget.friendshipDocId,
+      );
+      if (!mounted) return;
+      widget.onRemoved();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Friend removed.')),
+      );
+    } catch (e, st) {
+      debugPrint('Unfriend UI caught exception: $e');
+      debugPrint('Unfriend UI stack: $st');
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(_errorMessage(e))),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _openProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ProfilePage(userId: widget.otherUserId),
+      ),
+    );
+  }
+
+  Future<void> _openMessage(String displayName) async {
+    await MessagingGate.openPrivateMessage(
+      context: context,
+      otherUserId: widget.otherUserId,
+      otherUserName: displayName,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final isNarrow =
+        MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
+
+    return Material(
+      color: colorScheme.surface,
+      elevation: 1.5,
+      shadowColor: Colors.black.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: const Color(0xFF5548F5).withValues(alpha: 0.12),
+          ),
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 14 : 16,
+          vertical: isNarrow ? 12 : 14,
+        ),
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: _userStream,
+          builder: (context, userSnap) {
+            final userData = userSnap.data?.data();
+            final missing =
+                userSnap.hasData && !(userSnap.data?.exists ?? false);
+            final fullName = userData?['fullName']?.toString() ?? '';
+            final username = userData?['username']?.toString() ?? '';
+            final email = userData?['email']?.toString() ?? '';
+            final displayName = missing
+                ? 'Deleted user'
+                : (fullName.isNotEmpty
+                    ? fullName
+                    : (username.isNotEmpty ? username : 'User'));
+            final subtitle = username.isNotEmpty
+                ? '@$username'
+                : (email.isNotEmpty ? email : '');
+            final avatarImage = profileImageProvider(
+              profileImageUrl: userData?['profileImageUrl']?.toString(),
+              profileImageBase64: userData?['profileImageBase64']?.toString(),
+            );
+
+            final avatar = GestureDetector(
+              onTap: _openProfile,
+              child: CircleAvatar(
+                radius: isNarrow ? 26 : 28,
+                backgroundColor: const Color(0xFF5548F5),
+                backgroundImage: avatarImage,
+                child: avatarImage == null
+                    ? Text(
+                        displayName.isNotEmpty
+                            ? displayName[0].toUpperCase()
+                            : '?',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      )
+                    : null,
+              ),
+            );
+
+            final nameBlock = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: isNarrow ? 15.5 : 16.5,
+                    color: colorScheme.onSurface,
+                  ),
+                ),
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+                if (isPubliclyFlagged(userData)) ...[
+                  const SizedBox(height: 8),
+                  PublicSafetyBadge.fromData(userData),
+                ],
+              ],
+            );
+
+            final actions = _FriendActions(
+              busy: _busy,
+              onViewProfile: _openProfile,
+              onMessage: () => _openMessage(displayName),
+              onUnfriend: () => _confirmUnfriend(displayName),
+            );
+
+            if (isNarrow) {
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  avatar,
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        nameBlock,
+                        const SizedBox(height: 12),
+                        actions,
+                      ],
+                    ),
+                  ),
+                ],
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                avatar,
+                const SizedBox(width: 14),
+                Expanded(child: nameBlock),
+                const SizedBox(width: 12),
+                actions,
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _FriendActions extends StatelessWidget {
+  final bool busy;
+  final VoidCallback onViewProfile;
+  final VoidCallback onMessage;
+  final VoidCallback onUnfriend;
+
+  const _FriendActions({
+    required this.busy,
+    required this.onViewProfile,
+    required this.onMessage,
+    required this.onUnfriend,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isNarrow =
+        MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
+
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        TextButton(
+          onPressed: busy ? null : onViewProfile,
+          style: TextButton.styleFrom(
+            foregroundColor: const Color(0xFF5548F5),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: const Text(
+            'View Profile',
+            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+          ),
+        ),
+        OutlinedButton.icon(
+          onPressed: busy ? null : onMessage,
+          icon: const Icon(Icons.message_outlined, size: 16),
+          label: const Text(
+            'Message',
+            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFF5548F5),
+            side: const BorderSide(color: Color(0xFF5548F5)),
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 12 : 14,
+              vertical: 10,
+            ),
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+        OutlinedButton.icon(
+          onPressed: busy ? null : onUnfriend,
+          icon: busy
+              ? const SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Color(0xFFB91C1C),
+                  ),
+                )
+              : const Icon(Icons.person_remove_outlined, size: 16),
+          label: Text(
+            busy ? 'Removing…' : 'Unfriend',
+            style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12.5),
+          ),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: const Color(0xFFB91C1C),
+            side: const BorderSide(color: Color(0xFFB91C1C)),
+            padding: EdgeInsets.symmetric(
+              horizontal: isNarrow ? 12 : 14,
+              vertical: 10,
+            ),
+            minimumSize: const Size(0, 36),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Incoming request card with optional flagged-user safety warning.
+class _IncomingFriendRequestTile extends StatefulWidget {
+  final String senderId;
+  final String currentUserId;
+
+  const _IncomingFriendRequestTile({
+    super.key,
+    required this.senderId,
+    required this.currentUserId,
+  });
+
+  @override
+  State<_IncomingFriendRequestTile> createState() =>
+      _IncomingFriendRequestTileState();
+}
+
+class _IncomingFriendRequestTileState extends State<_IncomingFriendRequestTile> {
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userStream;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _userStream = UserService.userStream(widget.senderId);
+  }
+
+  Future<void> _runAction(Future<void> Function() action) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await action();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e is StateError
+                ? e.message
+                : 'Something went wrong. Please try again.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _handleAccept(PublicUserRiskSummary risk) async {
     if (risk.isFlagged) {
       final confirmed = await showDialog<bool>(
         context: context,
@@ -433,9 +826,23 @@ class _IncomingFriendRequestTile extends StatelessWidget {
           ],
         ),
       );
-      if (confirmed != true) return;
+      if (confirmed != true || !mounted) return;
     }
-    await onAccept();
+
+    await _runAction(
+      () => FriendRequestService.acceptRequest(
+        currentUserId: widget.currentUserId,
+        otherUserId: widget.senderId,
+      ),
+    );
+  }
+
+  void _openProfile() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ProfilePage(userId: widget.senderId),
+      ),
+    );
   }
 
   @override
@@ -446,21 +853,24 @@ class _IncomingFriendRequestTile extends StatelessWidget {
 
     return Material(
       color: colorScheme.surface,
-      borderRadius: BorderRadius.circular(12),
+      elevation: 1.5,
+      shadowColor: Colors.black.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(16),
       child: Container(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: const Color(0xFF5548F5).withValues(alpha: 0.18),
+            color: const Color(0xFF5548F5).withValues(alpha: 0.12),
           ),
-          color: colorScheme.surface,
         ),
-        padding: EdgeInsets.symmetric(
-          horizontal: isNarrow ? 12 : 14,
-          vertical: isNarrow ? 10 : 12,
+        padding: EdgeInsets.fromLTRB(
+          isNarrow ? 14 : 16,
+          isNarrow ? 14 : 16,
+          isNarrow ? 14 : 16,
+          isNarrow ? 14 : 16,
         ),
         child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-          stream: UserService.userStream(senderId),
+          stream: _userStream,
           builder: (context, userSnap) {
             final userData = userSnap.data?.data();
             final missing =
@@ -482,10 +892,11 @@ class _IncomingFriendRequestTile extends StatelessWidget {
               profileImageBase64: userData?['profileImageBase64']?.toString(),
             );
 
+            final avatarRadius = isNarrow ? 26.0 : 28.0;
             final avatar = GestureDetector(
-              onTap: onViewProfile,
+              onTap: _openProfile,
               child: CircleAvatar(
-                radius: isNarrow ? 22 : 24,
+                radius: avatarRadius,
                 backgroundColor: const Color(0xFF5548F5),
                 backgroundImage: avatarImage,
                 child: avatarImage == null
@@ -495,7 +906,8 @@ class _IncomingFriendRequestTile extends StatelessWidget {
                             : '?',
                         style: const TextStyle(
                           color: Colors.white,
-                          fontSize: 14,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
                         ),
                       )
                     : null,
@@ -505,42 +917,36 @@ class _IncomingFriendRequestTile extends StatelessWidget {
             final nameBlock = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        displayName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: isNarrow ? 15 : 16,
-                          color: colorScheme.onSurface,
-                        ),
-                      ),
-                    ),
-                    if (risk.isSuspended) ...[
-                      const SizedBox(width: 6),
-                      const _SuspendedBadge(),
-                    ],
-                  ],
+                Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: isNarrow ? 15.5 : 16.5,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
                 if (subtitle.isNotEmpty) ...[
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 3),
                   Text(
                     subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12,
+                      fontSize: 12.5,
                       color: colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
+                if (isPubliclyFlagged(userData)) ...[
+                  const SizedBox(height: 8),
+                  PublicSafetyBadge.fromData(userData, compact: false),
+                ],
               ],
             );
 
-            final actions = busy
+            final actions = _busy
                 ? const Padding(
                     padding: EdgeInsets.all(8),
                     child: SizedBox(
@@ -550,13 +956,14 @@ class _IncomingFriendRequestTile extends StatelessWidget {
                     ),
                   )
                 : _IncomingActions(
-                    onAccept: () {
-                      _handleAccept(context, risk);
-                    },
-                    onDecline: () {
-                      onDecline();
-                    },
-                    onViewProfile: onViewProfile,
+                    onAccept: () => _handleAccept(risk),
+                    onDecline: () => _runAction(
+                      () => FriendRequestService.declineRequest(
+                        currentUserId: widget.currentUserId,
+                        otherUserId: widget.senderId,
+                      ),
+                    ),
+                    onViewProfile: _openProfile,
                   );
 
             final header = isNarrow
@@ -564,13 +971,13 @@ class _IncomingFriendRequestTile extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       avatar,
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 14),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             nameBlock,
-                            const SizedBox(height: 8),
+                            const SizedBox(height: 12),
                             actions,
                           ],
                         ),
@@ -581,23 +988,23 @@ class _IncomingFriendRequestTile extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       avatar,
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 14),
                       Expanded(child: nameBlock),
-                      const SizedBox(width: 8),
+                      const SizedBox(width: 12),
                       actions,
                     ],
                   );
+
+            if (!isPubliclyFlagged(userData)) {
+              return header;
+            }
 
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 header,
-                const SizedBox(height: 10),
-                if (risk.isFlagged) ...[
-                  _FlaggedUserWarningBanner(risk: risk),
-                  const SizedBox(height: 8),
-                ],
-                _PublicRiskSummaryRow(risk: risk),
+                const SizedBox(height: 12),
+                PublicSafetyBanner(userData: userData),
               ],
             );
           },
@@ -607,142 +1014,18 @@ class _IncomingFriendRequestTile extends StatelessWidget {
   }
 }
 
-class _SuspendedBadge extends StatelessWidget {
-  const _SuspendedBadge();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: const Color(0xFFB91C1C).withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(
-          color: const Color(0xFFB91C1C).withValues(alpha: 0.35),
-        ),
-      ),
-      child: const Text(
-        'Suspended',
-        style: TextStyle(
-          color: Color(0xFFB91C1C),
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-    );
-  }
-}
-
-class _FlaggedUserWarningBanner extends StatelessWidget {
-  final PublicUserRiskSummary risk;
-
-  const _FlaggedUserWarningBanner({required this.risk});
-
-  @override
-  Widget build(BuildContext context) {
-    final message = risk.warningMessage ??
-        'Warning: This user has repeated confirmed bullying violations.';
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFB45309).withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: const Color(0xFFB45309).withValues(alpha: 0.35),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Icon(
-            Icons.warning_amber_rounded,
-            size: 18,
-            color: Color(0xFFB45309),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Warning: $message',
-              style: const TextStyle(
-                color: Color(0xFF92400E),
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                height: 1.35,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PublicRiskSummaryRow extends StatelessWidget {
-  final PublicUserRiskSummary risk;
-
-  const _PublicRiskSummaryRow({required this.risk});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final muted = colorScheme.onSurfaceVariant;
-
-    Widget chip(String label, String value) {
-      return Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.55),
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text.rich(
-          TextSpan(
-            children: [
-              TextSpan(
-                text: '$label: ',
-                style: TextStyle(
-                  fontSize: 11,
-                  color: muted,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-              TextSpan(
-                text: value,
-                style: TextStyle(
-                  fontSize: 11,
-                  color: colorScheme.onSurface,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    return Wrap(
-      spacing: 6,
-      runSpacing: 6,
-      children: [
-        chip('Risk', risk.riskLevel),
-        chip('Violations', '${risk.bullyingViolationCount}'),
-        chip('Warnings', '${risk.warningCount}'),
-        chip('Status', risk.isSuspended ? 'Suspended' : 'Active'),
-      ],
-    );
-  }
-}
-
 class _FriendUserTile extends StatelessWidget {
   final String otherUserId;
   final Widget actions;
   final String? subtitleOverride;
+  final bool showPublicSafety;
 
   const _FriendUserTile({
+    super.key,
     required this.otherUserId,
     required this.actions,
     this.subtitleOverride,
+    this.showPublicSafety = false,
   });
 
   @override
@@ -753,132 +1036,144 @@ class _FriendUserTile extends StatelessWidget {
 
     return Material(
       color: colorScheme.surface,
-      elevation: isNarrow ? 0 : 0,
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: null,
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: const Color(0xFF5548F5).withValues(alpha: 0.18),
-            ),
-            color: colorScheme.surface,
+      elevation: 1.5,
+      shadowColor: Colors.black.withValues(alpha: 0.08),
+      borderRadius: BorderRadius.circular(16),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(
+            color: const Color(0xFF5548F5).withValues(alpha: 0.12),
           ),
-          padding: EdgeInsets.symmetric(
-            horizontal: isNarrow ? 12 : 14,
-            vertical: isNarrow ? 10 : 12,
-          ),
-          child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
-            stream: UserService.userStream(otherUserId),
-            builder: (context, userSnap) {
-              final userData = userSnap.data?.data();
-              final missing =
-                  userSnap.hasData && !(userSnap.data?.exists ?? false);
-              final fullName = userData?['fullName']?.toString() ?? '';
-              final username = userData?['username']?.toString() ?? '';
-              final email = userData?['email']?.toString() ?? '';
-              final displayName = missing
-                  ? 'Deleted user'
-                  : (fullName.isNotEmpty
-                      ? fullName
-                      : (username.isNotEmpty ? username : 'User'));
-              final subtitle = subtitleOverride ??
-                  (username.isNotEmpty
-                      ? '@$username'
-                      : (email.isNotEmpty ? email : ''));
-              final avatarImage = profileImageProvider(
-                profileImageUrl: userData?['profileImageUrl']?.toString(),
-                profileImageBase64: userData?['profileImageBase64']?.toString(),
-              );
+        ),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrow ? 14 : 16,
+          vertical: isNarrow ? 12 : 14,
+        ),
+        child: StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+          stream: UserService.userStream(otherUserId),
+          builder: (context, userSnap) {
+            final userData = userSnap.data?.data();
+            final missing =
+                userSnap.hasData && !(userSnap.data?.exists ?? false);
+            final fullName = userData?['fullName']?.toString() ?? '';
+            final username = userData?['username']?.toString() ?? '';
+            final email = userData?['email']?.toString() ?? '';
+            final displayName = missing
+                ? 'Deleted user'
+                : (fullName.isNotEmpty
+                    ? fullName
+                    : (username.isNotEmpty ? username : 'User'));
+            final subtitle = subtitleOverride ??
+                (username.isNotEmpty
+                    ? '@$username'
+                    : (email.isNotEmpty ? email : ''));
+            final avatarImage = profileImageProvider(
+              profileImageUrl: userData?['profileImageUrl']?.toString(),
+              profileImageBase64: userData?['profileImageBase64']?.toString(),
+            );
 
-              final avatar = GestureDetector(
-                onTap: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute(
-                      builder: (_) => ProfilePage(userId: otherUserId),
-                    ),
-                  );
-                },
-                child: CircleAvatar(
-                  radius: isNarrow ? 22 : 24,
-                  backgroundColor: const Color(0xFF5548F5),
-                  backgroundImage: avatarImage,
-                  child: avatarImage == null
-                      ? Text(
-                          displayName.isNotEmpty
-                              ? displayName[0].toUpperCase()
-                              : '?',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                          ),
-                        )
-                      : null,
+            final avatar = GestureDetector(
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ProfilePage(userId: otherUserId),
+                  ),
+                );
+              },
+              child: CircleAvatar(
+                radius: isNarrow ? 26 : 28,
+                backgroundColor: const Color(0xFF5548F5),
+                backgroundImage: avatarImage,
+                child: avatarImage == null
+                    ? Text(
+                        displayName.isNotEmpty
+                            ? displayName[0].toUpperCase()
+                            : '?',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      )
+                    : null,
+              ),
+            );
+
+            final nameBlock = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  displayName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: isNarrow ? 15.5 : 16.5,
+                    color: colorScheme.onSurface,
+                  ),
                 ),
-              );
-
-              final nameBlock = Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
+                if (subtitle.isNotEmpty) ...[
+                  const SizedBox(height: 3),
                   Text(
-                    displayName,
+                    subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: isNarrow ? 15 : 16,
-                      color: colorScheme.onSurface,
+                      fontSize: 12.5,
+                      color: colorScheme.onSurfaceVariant,
                     ),
                   ),
-                  if (subtitle.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
                 ],
-              );
-
-              if (isNarrow) {
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    avatar,
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          nameBlock,
-                          const SizedBox(height: 8),
-                          actions,
-                        ],
-                      ),
-                    ),
-                  ],
-                );
-              }
-
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.center,
-                children: [
-                  avatar,
-                  const SizedBox(width: 12),
-                  Expanded(child: nameBlock),
-                  const SizedBox(width: 8),
-                  actions,
+                if (showPublicSafety && isPubliclyFlagged(userData)) ...[
+                  const SizedBox(height: 8),
+                  PublicSafetyBadge.fromData(userData, compact: false),
                 ],
-              );
-            },
-          ),
+              ],
+            );
+
+            final header = isNarrow
+                ? Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            nameBlock,
+                            const SizedBox(height: 12),
+                            actions,
+                          ],
+                        ),
+                      ),
+                    ],
+                  )
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      avatar,
+                      const SizedBox(width: 14),
+                      Expanded(child: nameBlock),
+                      const SizedBox(width: 12),
+                      actions,
+                    ],
+                  );
+
+            if (!(showPublicSafety && isPubliclyFlagged(userData))) {
+              return header;
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                const SizedBox(height: 12),
+                PublicSafetyBanner(userData: userData),
+              ],
+            );
+          },
         ),
       ),
     );
@@ -902,8 +1197,8 @@ class _IncomingActions extends StatelessWidget {
         MediaQuery.sizeOf(context).width < ResponsiveAppShell.desktopBreakpoint;
 
     return Wrap(
-      spacing: 8,
-      runSpacing: 6,
+      spacing: 10,
+      runSpacing: 8,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         FilledButton(
@@ -912,13 +1207,13 @@ class _IncomingActions extends StatelessWidget {
             backgroundColor: const Color(0xFF5548F5),
             foregroundColor: Colors.white,
             padding: EdgeInsets.symmetric(
-              horizontal: isNarrow ? 14 : 16,
-              vertical: isNarrow ? 8 : 10,
+              horizontal: isNarrow ? 16 : 18,
+              vertical: isNarrow ? 10 : 11,
             ),
-            minimumSize: const Size(0, 34),
+            minimumSize: const Size(0, 36),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
             ),
           ),
           child: const Text(
@@ -934,13 +1229,13 @@ class _IncomingActions extends StatelessWidget {
               color: Theme.of(context).colorScheme.outlineVariant,
             ),
             padding: EdgeInsets.symmetric(
-              horizontal: isNarrow ? 14 : 16,
-              vertical: isNarrow ? 8 : 10,
+              horizontal: isNarrow ? 16 : 18,
+              vertical: isNarrow ? 10 : 11,
             ),
-            minimumSize: const Size(0, 34),
+            minimumSize: const Size(0, 36),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(10),
             ),
           ),
           child: const Text(
@@ -952,13 +1247,13 @@ class _IncomingActions extends StatelessWidget {
           onPressed: onViewProfile,
           style: TextButton.styleFrom(
             foregroundColor: const Color(0xFF5548F5),
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            minimumSize: const Size(0, 34),
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            minimumSize: const Size(0, 36),
             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
           ),
           child: const Text(
             'View Profile',
-            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
+            style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5),
           ),
         ),
       ],
@@ -1009,29 +1304,6 @@ class _SentActions extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _ViewProfileAction extends StatelessWidget {
-  final VoidCallback onViewProfile;
-
-  const _ViewProfileAction({required this.onViewProfile});
-
-  @override
-  Widget build(BuildContext context) {
-    return TextButton(
-      onPressed: onViewProfile,
-      style: TextButton.styleFrom(
-        foregroundColor: const Color(0xFF5548F5),
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        minimumSize: const Size(0, 34),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      child: const Text(
-        'View Profile',
-        style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12),
-      ),
     );
   }
 }

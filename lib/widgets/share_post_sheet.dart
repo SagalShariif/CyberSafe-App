@@ -10,6 +10,7 @@ import '../services/post_service.dart';
 import '../services/user_service.dart';
 import '../utils/media_helpers.dart';
 import '../utils/post_navigation.dart';
+import 'public_safety_badge.dart';
 
 /// Bottom sheet: share a feed post to accepted friends, with optional copy link.
 class SharePostSheet extends StatefulWidget {
@@ -416,11 +417,20 @@ class _SharePostSheetState extends State<SharePostSheet> {
                                   )
                                 : null,
                           ),
-                          title: Text(
-                            friend.displayName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+                          title: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  friend.displayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              PublicSafetyBadge.fromUserId(friend.uid),
+                            ],
                           ),
                           subtitle: subtitle.isNotEmpty
                               ? Text(

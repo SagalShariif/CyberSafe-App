@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../services/admin_service.dart';
 import '../services/auth_service.dart';
@@ -48,38 +49,10 @@ class SideBar extends StatelessWidget {
             if (userId == null)
               const _SidebarProfilePlaceholder()
             else
-              StreamBuilder(
-                stream: UserService.userStream(userId),
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState == ConnectionState.waiting &&
-                      !snapshot.hasData) {
-                    return const _SidebarProfileLoading();
-                  }
-
-                  final data = snapshot.data?.data();
-                  final fullName = data?['fullName']?.toString() ?? '';
-                  final username = data?['username']?.toString() ?? '';
-                  final email =
-                      data?['email']?.toString() ??
-                      FirebaseAuth.instance.currentUser?.email ??
-                      '';
-                  final displayName = fullName.isNotEmpty
-                      ? fullName
-                      : (username.isNotEmpty ? username : 'User');
-                  final avatarImage = profileImageProvider(
-                    profileImageUrl: data?['profileImageUrl']?.toString(),
-                    profileImageBase64: data?['profileImageBase64']?.toString(),
-                  );
-
-                  return _SidebarProfileHeader(
-                    displayName: displayName,
-                    username: username,
-                    email: email,
-                    avatarImage: avatarImage,
-                    onTap: () => _openProfile(context),
-                    onCameraTap: () => _openEditProfile(context),
-                  );
-                },
+              _SidebarProfileSection(
+                userId: userId,
+                onTap: () => _openProfile(context),
+                onCameraTap: () => _openEditProfile(context),
               ),
             const SizedBox(height: 18),
             Expanded(
@@ -291,6 +264,70 @@ class SideBar extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Keeps a stable user-stream subscription so route changes don't spin forever.
+class _SidebarProfileSection extends StatefulWidget {
+  final String userId;
+  final VoidCallback onTap;
+  final VoidCallback onCameraTap;
+
+  const _SidebarProfileSection({
+    required this.userId,
+    required this.onTap,
+    required this.onCameraTap,
+  });
+
+  @override
+  State<_SidebarProfileSection> createState() => _SidebarProfileSectionState();
+}
+
+class _SidebarProfileSectionState extends State<_SidebarProfileSection> {
+  late final Stream<DocumentSnapshot<Map<String, dynamic>>> _userStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _userStream = UserService.userStream(widget.userId);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<DocumentSnapshot<Map<String, dynamic>>>(
+      stream: _userStream,
+      builder: (context, snapshot) {
+        // Prefer last data over a waiting spinner (shared stream replays).
+        if (!snapshot.hasData &&
+            snapshot.connectionState == ConnectionState.waiting) {
+          return const _SidebarProfileLoading();
+        }
+
+        final data = snapshot.data?.data();
+        final fullName = data?['fullName']?.toString() ?? '';
+        final username = data?['username']?.toString() ?? '';
+        final email =
+            data?['email']?.toString() ??
+            FirebaseAuth.instance.currentUser?.email ??
+            '';
+        final displayName = fullName.isNotEmpty
+            ? fullName
+            : (username.isNotEmpty ? username : 'User');
+        final avatarImage = profileImageProvider(
+          profileImageUrl: data?['profileImageUrl']?.toString(),
+          profileImageBase64: data?['profileImageBase64']?.toString(),
+        );
+
+        return _SidebarProfileHeader(
+          displayName: displayName,
+          username: username,
+          email: email,
+          avatarImage: avatarImage,
+          onTap: widget.onTap,
+          onCameraTap: widget.onCameraTap,
+        );
+      },
     );
   }
 }

@@ -11,6 +11,8 @@ import '../services/supabase_storage_service.dart';
 import '../utils/firestore_debug.dart';
 import '../utils/media_helpers.dart';
 import '../utils/messaging_gate.dart';
+import '../utils/public_safety.dart';
+import '../widgets/public_safety_badge.dart';
 import '../widgets/responsive_app_shell.dart';
 import '../widgets/profile_post_card.dart';
 import 'user_list_page.dart';
@@ -400,6 +402,15 @@ class _ProfilePageState extends State<ProfilePage> {
                             letterSpacing: -0.3,
                           ),
                         ),
+                        if (!isOwnProfile && isPubliclyFlagged(data)) ...[
+                          const SizedBox(height: 8),
+                          PublicSafetyBadge.fromData(data, compact: false),
+                          const SizedBox(height: 8),
+                          PublicSafetyBanner(
+                            userData: data,
+                            useProfileWording: true,
+                          ),
+                        ],
                         if (isOwnProfile && email.isNotEmpty) ...[
                           const SizedBox(height: 2),
                           Text(
@@ -516,6 +527,7 @@ class _ProfilePageState extends State<ProfilePage> {
                                     context: context,
                                     currentUserId: currentUserId,
                                     targetUserId: targetUserId,
+                                    targetUserData: data,
                                   ),
                                 ],
                               ],
@@ -874,6 +886,7 @@ class _ProfilePageState extends State<ProfilePage> {
     required BuildContext context,
     required String currentUserId,
     required String targetUserId,
+    Map<String, dynamic>? targetUserData,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
 
@@ -988,12 +1001,17 @@ class _ProfilePageState extends State<ProfilePage> {
           tooltip: 'Add Friend',
           onPressed: loading
               ? null
-              : () => _runFriendAction(
-                    () => FriendRequestService.sendRequest(
+              : () => _runFriendAction(() async {
+                    final ok = await confirmSendFriendRequestIfFlagged(
+                      context: context,
+                      userData: targetUserData,
+                    );
+                    if (!ok) return;
+                    await FriendRequestService.sendRequest(
                       senderId: currentUserId,
                       receiverId: targetUserId,
-                    ),
-                  ),
+                    );
+                  }),
           visualDensity: VisualDensity.compact,
           icon: loading
               ? const SizedBox(

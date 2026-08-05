@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'public_safety_badge.dart';
+
 class ConversationTile extends StatelessWidget {
   static const Color primaryPurple = Color(0xFF5548F5);
 
@@ -12,6 +14,7 @@ class ConversationTile extends StatelessWidget {
   final VoidCallback onTap;
   final ImageProvider? avatarImage;
   final VoidCallback? onProfileTap;
+  final Map<String, dynamic>? safetyUserData;
 
   const ConversationTile({
     super.key,
@@ -24,6 +27,7 @@ class ConversationTile extends StatelessWidget {
     this.isOnline = false,
     this.avatarImage,
     this.onProfileTap,
+    this.safetyUserData,
   });
 
   @override
@@ -84,7 +88,7 @@ class ConversationTile extends StatelessWidget {
                   children: [
                     Row(
                       children: [
-                        Expanded(
+                        Flexible(
                           child: GestureDetector(
                             onTap: onProfileTap,
                             child: Text(
@@ -101,7 +105,10 @@ class ConversationTile extends StatelessWidget {
                             ),
                           ),
                         ),
-                        if (timeLabel.isNotEmpty)
+                        const SizedBox(width: 6),
+                        PublicSafetyBadge.fromData(safetyUserData),
+                        if (timeLabel.isNotEmpty) ...[
+                          const SizedBox(width: 6),
                           Text(
                             timeLabel,
                             style: TextStyle(
@@ -114,6 +121,7 @@ class ConversationTile extends StatelessWidget {
                                   : FontWeight.w400,
                             ),
                           ),
+                        ],
                       ],
                     ),
                     const SizedBox(height: 4),

@@ -574,6 +574,7 @@ class _ConversationsPanel extends StatelessWidget {
                                         selectedOtherUserId ==
                                         entry.otherUserId,
                                     avatarImage: avatarImage,
+                                    safetyUserData: userData,
                                     onProfileTap: entry.otherUserId.isNotEmpty
                                         ? () {
                                             Navigator.of(context).push(

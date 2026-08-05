@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import '../models/friend_relation_status.dart';
 import '../pages/messages_page.dart';
 import '../services/friend_request_service.dart';
+import '../services/user_service.dart';
+import 'public_safety.dart';
 
 /// Gates private messaging behind an accepted friendship.
 class MessagingGate {
@@ -242,10 +244,20 @@ class _MustBeFriendsDialogState extends State<_MustBeFriendsDialog> {
           primaryAction = null;
         } else {
           primaryLabel = 'Send Friend Request';
-          primaryAction = () => FriendRequestService.sendRequest(
-            senderId: widget.currentUserId,
-            receiverId: widget.otherUserId,
-          );
+          primaryAction = () async {
+            final userSnap =
+                await UserService.userStream(widget.otherUserId).first;
+            if (!context.mounted) return;
+            final ok = await confirmSendFriendRequestIfFlagged(
+              context: context,
+              userData: userSnap.data(),
+            );
+            if (!ok) return;
+            await FriendRequestService.sendRequest(
+              senderId: widget.currentUserId,
+              receiverId: widget.otherUserId,
+            );
+          };
         }
 
         return AlertDialog(

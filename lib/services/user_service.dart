@@ -1,65 +1,109 @@
+import 'dart:async';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 
 import '../models/app_user.dart';
+import '../utils/public_safety.dart';
 
-/// Public safety summary safe to show on incoming friend-request cards.
+/// Public safety summary for peer-facing UI.
 ///
-/// Includes only risk counters / status — never suspension reasons, admin
-/// notes, warning message text, reporter identity, or violation history.
+/// Only [riskLevel] and [isSuspended] are meaningful for display.
+/// Never expose counts, rates, reasons, reporters, or admin notes.
 class PublicUserRiskSummary {
   final String riskLevel;
-  final int bullyingViolationCount;
-  final int warningCount;
   final bool isSuspended;
 
   const PublicUserRiskSummary({
     required this.riskLevel,
-    required this.bullyingViolationCount,
-    required this.warningCount,
     required this.isSuspended,
   });
 
-  static int _asInt(dynamic value) {
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    return int.tryParse(value?.toString() ?? '') ?? 0;
-  }
-
-  /// Builds a summary from a `users/{uid}` map using only public fields.
   factory PublicUserRiskSummary.fromUserData(Map<String, dynamic>? data) {
-    final map = data ?? const <String, dynamic>{};
-    final storedRisk = map['riskLevel']?.toString().trim() ?? '';
     return PublicUserRiskSummary(
-      riskLevel: storedRisk.isNotEmpty ? storedRisk : 'Low',
-      bullyingViolationCount: _asInt(
-        map['bullyingViolationCount'] ?? map['bullyingCount'] ?? 0,
-      ),
-      warningCount: _asInt(map['warningCount'] ?? 0),
-      isSuspended: map['isSuspended'] == true,
+      riskLevel: publicRiskLevel(data),
+      isSuspended: isPubliclySuspended(data),
     );
   }
 
-  /// Flagged when High risk, many violations, repeated warnings, or suspended.
-  bool get isFlagged =>
-      riskLevel == 'High' ||
-      bullyingViolationCount >= 3 ||
-      warningCount >= 2 ||
-      isSuspended;
+  bool get isFlagged => isPubliclyFlagged({
+        'riskLevel': riskLevel,
+        'isSuspended': isSuspended,
+      });
 
-  /// Primary warning copy when [isFlagged]; null otherwise.
-  /// Priority: suspended → High risk → violations → warnings.
-  String? get warningMessage {
-    if (!isFlagged) return null;
-    if (isSuspended) {
-      return 'This account is currently suspended.';
-    }
-    if (riskLevel == 'High') {
-      return 'This user is marked as High Risk.';
-    }
-    if (bullyingViolationCount >= 3) {
-      return 'This user has multiple confirmed bullying violations.';
-    }
-    return 'This user has received repeated safety warnings.';
+  String? get warningMessage => publicSafetyWarningMessage({
+        'riskLevel': riskLevel,
+        'isSuspended': isSuspended,
+      });
+}
+
+/// Shared user-doc stream that keeps one Firestore listener and replays the
+/// latest snapshot to new subscribers (avoids endless StreamBuilder waiting).
+class _SharedUserDocStream {
+  _SharedUserDocStream(this.userId)
+    : _controller =
+          StreamController<DocumentSnapshot<Map<String, dynamic>>>.broadcast(
+            sync: true,
+          );
+
+  final String userId;
+  final StreamController<DocumentSnapshot<Map<String, dynamic>>> _controller;
+  StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _subscription;
+  DocumentSnapshot<Map<String, dynamic>>? _latest;
+  Object? _latestError;
+  StackTrace? _latestStackTrace;
+  int _listenerCount = 0;
+
+  Stream<DocumentSnapshot<Map<String, dynamic>>> get stream {
+    return Stream<DocumentSnapshot<Map<String, dynamic>>>.multi((listener) {
+      _listenerCount++;
+      _ensureListening();
+
+      if (_latestError != null) {
+        listener.addError(_latestError!, _latestStackTrace);
+      } else if (_latest != null) {
+        listener.add(_latest!);
+      }
+
+      final sub = _controller.stream.listen(
+        listener.add,
+        onError: listener.addError,
+        onDone: listener.close,
+      );
+
+      listener.onCancel = () {
+        sub.cancel();
+        _listenerCount--;
+        if (_listenerCount <= 0) {
+          _subscription?.cancel();
+          _subscription = null;
+        }
+      };
+    });
+  }
+
+  void _ensureListening() {
+    if (_subscription != null) return;
+    _subscription = FirebaseFirestore.instance
+        .collection('users')
+        .doc(userId)
+        .snapshots()
+        .listen(
+          (snap) {
+            _latest = snap;
+            _latestError = null;
+            _latestStackTrace = null;
+            if (!_controller.isClosed) {
+              _controller.add(snap);
+            }
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            _latestError = error;
+            _latestStackTrace = stackTrace;
+            if (!_controller.isClosed) {
+              _controller.addError(error, stackTrace);
+            }
+          },
+        );
   }
 }
 
@@ -67,8 +111,7 @@ class UserService {
   static CollectionReference<Map<String, dynamic>> get _users =>
       FirebaseFirestore.instance.collection("users");
 
-  static final Map<String, Stream<DocumentSnapshot<Map<String, dynamic>>>>
-  _userStreams = {};
+  static final Map<String, _SharedUserDocStream> _userStreams = {};
 
   static String deriveUsername(String fullName, String email) {
     final trimmed = fullName.trim().toLowerCase().replaceAll(
@@ -102,17 +145,16 @@ class UserService {
     await ref.set(user.toCreateMap());
   }
 
-  /// Live user doc stream, cached per [userId] so tiles reuse one listener.
+  /// Live user doc stream, cached per [userId] with last-value replay.
   static Stream<DocumentSnapshot<Map<String, dynamic>>> userStream(
     String userId,
   ) {
     if (userId.isEmpty) {
       return const Stream<DocumentSnapshot<Map<String, dynamic>>>.empty();
     }
-    return _userStreams.putIfAbsent(
-      userId,
-      () => _users.doc(userId).snapshots(),
-    );
+    return _userStreams
+        .putIfAbsent(userId, () => _SharedUserDocStream(userId))
+        .stream;
   }
 
   /// Public risk fields only — for friend-request safety UI.
