@@ -2,13 +2,18 @@ import 'dart:async';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:livekit_client/livekit_client.dart' hide ConnectionState;
+import 'package:permission_handler/permission_handler.dart';
 
 import '../models/call_model.dart';
+import '../services/call_livekit_service.dart';
 import '../services/call_service.dart';
+import '../services/user_service.dart';
 import '../widgets/call_shell_widgets.dart';
 
-/// Active call UI shell only (Stage 1 — no mic/camera/LiveKit).
+/// Active call page — Stage 1 signaling + Stage 2 LiveKit media.
 class ActiveCallPage extends StatefulWidget {
   final String callId;
 
@@ -22,8 +27,12 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _sub;
   Timer? _ticker;
   CallModel? _call;
+  CallLiveKitService? _media;
   bool _busy = false;
   bool _leaving = false;
+  bool _mediaStarted = false;
+  bool _mediaConnecting = false;
+  String? _mediaError;
   Duration _elapsed = Duration.zero;
 
   @override
@@ -39,12 +48,24 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   void dispose() {
     _sub?.cancel();
     _ticker?.cancel();
+    final media = _media;
+    _media = null;
+    if (media != null) {
+      media.removeListener(_onMediaChanged);
+      unawaited(media.disconnect());
+      media.dispose();
+    }
     super.dispose();
+  }
+
+  void _onMediaChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onCallSnap(DocumentSnapshot<Map<String, dynamic>> snap) {
     if (!snap.exists) {
-      _popIfNeeded();
+      unawaited(_teardownAndPop());
       return;
     }
     final call = CallModel.fromFirestore(snap);
@@ -53,8 +74,109 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     _refreshElapsed();
 
     if (call.isTerminal) {
-      _popIfNeeded();
+      unawaited(_teardownAndPop());
+      return;
     }
+
+    if (call.isAccepted) {
+      unawaited(_ensureMedia(call));
+    }
+  }
+
+  Future<void> _ensureMedia(CallModel call) async {
+    if (_mediaStarted || _mediaConnecting || _leaving || !mounted) return;
+    _mediaStarted = true;
+    _mediaConnecting = true;
+    setState(() {
+      _mediaError = null;
+    });
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) {
+      setState(() {
+        _mediaConnecting = false;
+        _mediaError = 'You must be signed in to join the call.';
+      });
+      return;
+    }
+
+    final isVideo = call.isVideo;
+    final micOk = await _requestMicrophone();
+    if (!mounted) return;
+    if (!micOk) {
+      setState(() {
+        _mediaConnecting = false;
+        _mediaError =
+            'Microphone permission is required for calls. Enable it in settings.';
+      });
+      return;
+    }
+
+    var enableCamera = isVideo;
+    if (isVideo) {
+      final camOk = await _requestCamera();
+      if (!mounted) return;
+      if (!camOk) {
+        enableCamera = false;
+        setState(() {
+          _mediaError =
+              'Camera permission denied. Continuing with audio only.';
+        });
+      }
+    }
+
+    final media = CallLiveKitService();
+    media.addListener(_onMediaChanged);
+    _media = media;
+
+    try {
+      final displayName = await UserService.getDisplayName(user.uid);
+      if (!mounted || _leaving) {
+        await media.disconnect();
+        media.dispose();
+        return;
+      }
+
+      await media.connect(
+        callId: call.id,
+        roomName: call.roomName,
+        participantIdentity: user.uid,
+        participantName: displayName.isNotEmpty ? displayName : 'User',
+        enableCamera: enableCamera,
+      );
+      if (!mounted) return;
+      setState(() {
+        _mediaConnecting = false;
+        if (media.lastError != null && _mediaError == null) {
+          _mediaError = media.lastError.toString().replaceFirst(
+            'Bad state: ',
+            '',
+          );
+        }
+      });
+    } catch (e) {
+      debugPrint('ActiveCallPage media connect error: $e');
+      if (!mounted) return;
+      setState(() {
+        _mediaConnecting = false;
+        _mediaError = e.toString().replaceFirst('Bad state: ', '').replaceFirst(
+          'StateError: ',
+          '',
+        );
+      });
+    }
+  }
+
+  Future<bool> _requestMicrophone() async {
+    if (kIsWeb) return true;
+    final status = await Permission.microphone.request();
+    return status.isGranted;
+  }
+
+  Future<bool> _requestCamera() async {
+    if (kIsWeb) return true;
+    final status = await Permission.camera.request();
+    return status.isGranted;
   }
 
   void _refreshElapsed() {
@@ -70,26 +192,93 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     setState(() => _elapsed = next.isNegative ? Duration.zero : next);
   }
 
-  void _popIfNeeded() {
-    if (_leaving || !mounted) return;
+  Future<void> _teardownAndPop() async {
+    if (_leaving) return;
     _leaving = true;
+    final media = _media;
+    _media = null;
+    if (media != null) {
+      media.removeListener(_onMediaChanged);
+      try {
+        await media.disconnect();
+      } catch (_) {}
+      media.dispose();
+    }
+    if (!mounted) return;
     Navigator.of(context).pop();
   }
 
   Future<void> _end() async {
-    if (_busy) return;
+    if (_busy || _leaving) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
     setState(() => _busy = true);
     try {
       await CallService.endCall(callId: widget.callId, userId: uid);
+      // Stream listener will teardown + pop when status becomes ended.
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString().replaceFirst('StateError: ', ''))),
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst('Bad state: ', '').replaceFirst(
+                'StateError: ',
+                '',
+              ),
+            ),
+          ),
         );
         setState(() => _busy = false);
       }
+    }
+  }
+
+  Future<void> _toggleMute() async {
+    final media = _media;
+    if (media == null || !media.isConnected) return;
+    try {
+      await media.setMicrophoneEnabled(!media.isMicrophoneEnabled);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not toggle mute: $e')),
+      );
+    }
+  }
+
+  Future<void> _toggleCamera() async {
+    final media = _media;
+    if (media == null || !media.isConnected) return;
+    try {
+      await media.setCameraEnabled(!media.isCameraEnabled);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            e.toString().replaceFirst('Bad state: ', ''),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _toggleSpeaker() async {
+    final media = _media;
+    if (media == null || !media.isConnected) return;
+    await media.setSpeakerOn(!media.isSpeakerOn);
+  }
+
+  Future<void> _switchCamera() async {
+    final media = _media;
+    if (media == null || !media.isConnected || !media.isCameraEnabled) return;
+    try {
+      await media.switchCamera();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not switch camera: $e')),
+      );
     }
   }
 
@@ -105,9 +294,8 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     final call = _call;
     final uid = FirebaseAuth.instance.currentUser?.uid ?? '';
     final otherId = call?.otherUserId(uid) ?? '';
-    final typeLabel = call == null
-        ? 'Call'
-        : (call.isVideo ? 'Video Call' : 'Voice Call');
+    final isVideo = call?.isVideo == true;
+    final media = _media;
 
     return PopScope(
       canPop: false,
@@ -117,96 +305,262 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       child: Scaffold(
         backgroundColor: const Color(0xFF12141A),
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
-            child: Column(
-              children: [
-                Text(
-                  typeLabel,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.65),
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.4,
-                  ),
+          child: isVideo
+              ? _buildVideoLayout(
+                  otherId: otherId,
+                  media: media,
+                )
+              : _buildVoiceLayout(
+                  otherId: otherId,
+                  media: media,
                 ),
-                const SizedBox(height: 8),
-                Text(
-                  _formatElapsed(_elapsed),
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                const Spacer(flex: 2),
-                CallPeerAvatar(userId: otherId),
-                const SizedBox(height: 20),
-                CallPeerName(userId: otherId),
-                const SizedBox(height: 10),
-                Text(
-                  'Media connects in Stage 2',
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.45),
-                    fontSize: 13,
-                  ),
-                ),
-                const Spacer(flex: 3),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    const _ShellControl(
-                      icon: Icons.mic_off,
-                      label: 'Mute',
-                      enabled: false,
-                      hint: 'Available in Stage 2',
-                    ),
-                    if (call?.isVideo == true)
-                      const _ShellControl(
-                        icon: Icons.videocam_off,
-                        label: 'Camera',
-                        enabled: false,
-                        hint: 'Available in Stage 2',
-                      ),
-                    _ShellControl(
-                      icon: Icons.call_end,
-                      label: 'End Call',
-                      enabled: !_busy,
-                      color: const Color(0xFFE53935),
-                      onPressed: _end,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 20),
-              ],
-            ),
-          ),
         ),
       ),
     );
   }
+
+  Widget _buildVoiceLayout({
+    required String otherId,
+    required CallLiveKitService? media,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 28),
+      child: Column(
+        children: [
+          Text(
+            'Voice Call',
+            style: TextStyle(
+              color: Colors.white.withValues(alpha: 0.65),
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              letterSpacing: 0.4,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _formatElapsed(_elapsed),
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 18,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
+          ),
+          const Spacer(flex: 2),
+          CallPeerAvatar(userId: otherId),
+          const SizedBox(height: 20),
+          CallPeerName(userId: otherId),
+          const SizedBox(height: 10),
+          _statusLine(media),
+          if (_mediaError != null) ...[
+            const SizedBox(height: 12),
+            Text(
+              _mediaError!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFFFFB4A8), fontSize: 13),
+            ),
+          ],
+          const Spacer(flex: 3),
+          _buildControls(isVideo: false, media: media),
+          const SizedBox(height: 20),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVideoLayout({
+    required String otherId,
+    required CallLiveKitService? media,
+  }) {
+    final remote = media?.remoteVideoTrack;
+    final local = media?.localVideoTrack;
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (remote != null)
+          VideoTrackRenderer(
+            remote,
+            fit: VideoViewFit.cover,
+          )
+        else
+          Container(
+            color: const Color(0xFF12141A),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                CallPeerAvatar(userId: otherId, radius: 48),
+                const SizedBox(height: 16),
+                CallPeerName(userId: otherId),
+                const SizedBox(height: 8),
+                _statusLine(media),
+              ],
+            ),
+          ),
+        Positioned(
+          top: 16,
+          left: 16,
+          right: 16,
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Video Call',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    Text(
+                      _formatElapsed(_elapsed),
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (local != null && media?.isCameraEnabled == true)
+          Positioned(
+            right: 16,
+            top: 72,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                width: 110,
+                height: 160,
+                child: VideoTrackRenderer(
+                  local,
+                  fit: VideoViewFit.cover,
+                  mirrorMode: VideoViewMirrorMode.mirror,
+                ),
+              ),
+            ),
+          ),
+        if (_mediaError != null)
+          Positioned(
+            left: 24,
+            right: 24,
+            bottom: 140,
+            child: Text(
+              _mediaError!,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Color(0xFFFFB4A8), fontSize: 13),
+            ),
+          ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 28,
+          child: _buildControls(isVideo: true, media: media),
+        ),
+      ],
+    );
+  }
+
+  Widget _statusLine(CallLiveKitService? media) {
+    String text;
+    if (_mediaConnecting) {
+      text = 'Connecting…';
+    } else if (media == null) {
+      text = 'Preparing call…';
+    } else if (!media.isConnected) {
+      text = media.status;
+    } else if (!media.hasRemoteParticipant) {
+      text = 'Waiting for friend…';
+    } else {
+      text = 'Connected';
+    }
+
+    return Text(
+      text,
+      style: TextStyle(
+        color: Colors.white.withValues(alpha: 0.55),
+        fontSize: 13,
+      ),
+    );
+  }
+
+  Widget _buildControls({
+    required bool isVideo,
+    required CallLiveKitService? media,
+  }) {
+    final connected = media?.isConnected == true;
+    final muted = media != null && !media.isMicrophoneEnabled;
+    final camOn = media?.isCameraEnabled == true;
+    final speakerOn = media?.isSpeakerOn ?? true;
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      children: [
+        _CallControl(
+          icon: muted ? Icons.mic_off : Icons.mic,
+          label: muted ? 'Unmute' : 'Mute',
+          enabled: connected && !_busy,
+          color: muted ? const Color(0xFFE53935) : const Color(0xFF2A2D36),
+          onPressed: _toggleMute,
+        ),
+        if (!isVideo)
+          _CallControl(
+            icon: speakerOn ? Icons.volume_up : Icons.volume_down,
+            label: speakerOn ? 'Speaker' : 'Earpiece',
+            enabled: connected && !_busy,
+            onPressed: _toggleSpeaker,
+          ),
+        if (isVideo) ...[
+          _CallControl(
+            icon: camOn ? Icons.videocam : Icons.videocam_off,
+            label: camOn ? 'Camera' : 'Cam Off',
+            enabled: connected && !_busy,
+            color: camOn ? const Color(0xFF2A2D36) : const Color(0xFFE53935),
+            onPressed: _toggleCamera,
+          ),
+          _CallControl(
+            icon: Icons.cameraswitch_outlined,
+            label: 'Flip',
+            enabled: connected && camOn && !_busy,
+            onPressed: _switchCamera,
+          ),
+        ],
+        _CallControl(
+          icon: Icons.call_end,
+          label: 'End Call',
+          enabled: !_busy && !_leaving,
+          color: const Color(0xFFE53935),
+          onPressed: _end,
+        ),
+      ],
+    );
+  }
 }
 
-class _ShellControl extends StatelessWidget {
+class _CallControl extends StatelessWidget {
   final IconData icon;
   final String label;
   final bool enabled;
-  final String? hint;
   final Color color;
   final VoidCallback? onPressed;
 
-  const _ShellControl({
+  const _CallControl({
     required this.icon,
     required this.label,
     required this.enabled,
-    this.hint,
     this.color = const Color(0xFF2A2D36),
     this.onPressed,
   });
 
   @override
   Widget build(BuildContext context) {
-    final button = Column(
+    return Column(
+      mainAxisSize: MainAxisSize.min,
       children: [
         Material(
           color: enabled ? color : color.withValues(alpha: 0.45),
@@ -229,23 +583,7 @@ class _ShellControl extends StatelessWidget {
             fontSize: 12,
           ),
         ),
-        if (!enabled && hint != null)
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Text(
-              hint!,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.35),
-                fontSize: 10,
-              ),
-            ),
-          ),
       ],
     );
-
-    if (!enabled && hint != null) {
-      return Tooltip(message: hint!, child: button);
-    }
-    return button;
   }
 }
