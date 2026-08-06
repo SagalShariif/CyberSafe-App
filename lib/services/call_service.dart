@@ -4,6 +4,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/call_model.dart';
+import 'call_timing.dart';
 import 'friend_request_service.dart';
 
 /// Stage 1 call signaling only — no LiveKit / media.
@@ -99,6 +100,7 @@ class CallService {
       'type=$type room=$roomName',
     );
     await docRef.set(payload);
+    CallTiming.start(docRef.id, 'call_document_created');
 
     final snap = await docRef.get();
     return CallModel.fromFirestore(snap);
@@ -108,24 +110,69 @@ class CallService {
     required String callId,
     required String userId,
   }) async {
+    CallTiming.mark(callId, 'accept_firestore_start');
     final ref = callRef(callId);
-    await FirebaseFirestore.instance.runTransaction((tx) async {
-      final snap = await tx.get(ref);
-      if (!snap.exists) {
-        throw StateError('Call not found.');
-      }
-      final call = CallModel.fromFirestore(snap);
-      if (call.receiverId != userId) {
-        throw StateError('Only the receiver can accept this call.');
-      }
-      if (!call.isRinging) {
-        throw StateError('This call is no longer ringing.');
-      }
-      tx.update(ref, {
-        'status': CallModel.statusAccepted,
-        'answeredAt': FieldValue.serverTimestamp(),
-      });
-    });
+    try {
+      await FirebaseFirestore.instance
+          .runTransaction((tx) async {
+            final snap = await tx.get(ref);
+            if (!snap.exists) {
+              throw StateError('Call not found.');
+            }
+            final call = CallModel.fromFirestore(snap);
+            if (call.receiverId != userId) {
+              throw StateError('Only the receiver can accept this call.');
+            }
+            if (!call.isRinging) {
+              throw StateError('This call is no longer ringing.');
+            }
+            tx.update(ref, {
+              'status': CallModel.statusAccepted,
+              'answeredAt': FieldValue.serverTimestamp(),
+            });
+          })
+          .timeout(
+            const Duration(seconds: 10),
+            onTimeout: () {
+              throw TimeoutException(
+                'Accept timed out after 10 seconds. Check your connection and try again.',
+              );
+            },
+          );
+      CallTiming.mark(callId, 'accept_firestore_complete');
+      CallTiming.mark(callId, 'firestore_status_accepted');
+    } catch (e, st) {
+      CallTiming.mark(callId, 'accept_firestore_error');
+      debugPrint('CallService.acceptCall error callId=$callId: $e\n$st');
+      rethrow;
+    }
+  }
+
+  /// Receiver/caller closes a stale ringing invite so it leaves the query.
+  static Future<void> markRingingCallMissed({
+    required String callId,
+    required String userId,
+  }) async {
+    final ref = callRef(callId);
+    try {
+      await FirebaseFirestore.instance.runTransaction((tx) async {
+        final snap = await tx.get(ref);
+        if (!snap.exists) return;
+        final call = CallModel.fromFirestore(snap);
+        if (!call.isRinging) return;
+        if (!call.participantIds.contains(userId)) {
+          throw StateError('You are not a participant in this call.');
+        }
+        tx.update(ref, {
+          'status': CallModel.statusEnded,
+          'endedAt': FieldValue.serverTimestamp(),
+          'endedBy': userId,
+        });
+      }).timeout(const Duration(seconds: 10));
+      debugPrint('CallService.markRingingCallMissed ok callId=$callId');
+    } catch (e) {
+      debugPrint('CallService.markRingingCallMissed failed callId=$callId: $e');
+    }
   }
 
   static Future<void> declineCall({

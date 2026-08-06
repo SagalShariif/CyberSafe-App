@@ -448,7 +448,7 @@ service cloud.firestore {
           || (
             from == 'ringing'
             && to == 'ended'
-            && request.auth.uid == resource.data.callerId
+            && isCallParticipant()
             && request.resource.data.endedAt is timestamp
             && request.resource.data.endedBy == request.auth.uid
           )

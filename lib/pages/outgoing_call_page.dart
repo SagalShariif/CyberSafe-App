@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../models/call_model.dart';
 import '../services/call_service.dart';
+import '../services/call_timing.dart';
 import '../widgets/call_shell_widgets.dart';
 import 'active_call_page.dart';
 
@@ -48,6 +49,8 @@ class _OutgoingCallPageState extends State<OutgoingCallPage> {
 
     if (call.isAccepted && !_navigatedToActive) {
       _navigatedToActive = true;
+      CallTiming.mark(widget.callId, 'caller_receives_accepted_status');
+      CallTiming.mark(widget.callId, 'caller_enters_ActiveCallPage');
       // Pass Stage 1 widget.callId unchanged (same Firestore document ID).
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(

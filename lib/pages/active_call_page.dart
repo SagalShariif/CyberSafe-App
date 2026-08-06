@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../models/call_model.dart';
 import '../services/call_livekit_service.dart';
 import '../services/call_service.dart';
+import '../services/call_timing.dart';
 import '../services/user_service.dart';
 import '../widgets/call_shell_widgets.dart';
 
@@ -32,6 +33,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   bool _leaving = false;
   bool _mediaStarted = false;
   bool _mediaConnecting = false;
+  bool _cleanupStarted = false;
   String? _mediaError;
   Duration _elapsed = Duration.zero;
 
@@ -48,14 +50,22 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   void dispose() {
     _sub?.cancel();
     _ticker?.cancel();
+    unawaited(_cleanupMediaOnce());
+    super.dispose();
+  }
+
+  Future<void> _cleanupMediaOnce() async {
+    if (_cleanupStarted) return;
+    _cleanupStarted = true;
     final media = _media;
     _media = null;
-    if (media != null) {
-      media.removeListener(_onMediaChanged);
-      // Single cleanup path — CallLiveKitService.dispose tears down Room once.
-      media.dispose();
-    }
-    super.dispose();
+    if (media == null) return;
+    media.removeListener(_onMediaChanged);
+    try {
+      await media.disconnect();
+    } catch (_) {}
+    media.dispose();
+    CallTiming.clear(widget.callId);
   }
 
   void _onMediaChanged() {
@@ -143,16 +153,6 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         widget.callId,
       );
       final roomName = CallLiveKitService.roomNameForCallId(documentCallId);
-      debugPrint(
-        '[LK-TRACE] ActiveCallPage BEFORE media.connect\n'
-        'widget.callId=${widget.callId}\n'
-        'documentCallId=$documentCallId\n'
-        'roomName=$roomName\n'
-        'call.docId=${call.id}\n'
-        'call.roomName=${call.roomName}\n'
-        'uid=${user.uid}\n'
-        'enableCamera=$enableCamera',
-      );
 
       await media.connect(
         callId: documentCallId,
@@ -161,11 +161,14 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         participantName: displayName.isNotEmpty ? displayName : 'User',
         enableCamera: enableCamera,
       );
-      debugPrint('[LK-TRACE] ActiveCallPage AFTER media.connect ok');
-      if (!mounted) return;
+      CallTiming.mark(documentCallId, 'active_page_media_connect_returned');
+      if (!mounted || _leaving || _cleanupStarted) return;
       setState(() {
         _mediaConnecting = false;
-        if (media.lastError != null && _mediaError == null) {
+        // Local join succeeded — never surface a stale timeout while connected.
+        if (media.isConnected || media.isLocalMediaReady) {
+          _mediaError = null;
+        } else if (media.lastError != null && _mediaError == null) {
           _mediaError = media.lastError.toString().replaceFirst(
             'Bad state: ',
             '',
@@ -173,10 +176,16 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         }
       });
     } catch (e, st) {
-      debugPrint('[LK-TRACE] ActiveCallPage media.connect OUTER catch');
-      debugPrint(e.toString());
-      debugPrint(st.toString());
-      if (!mounted) return;
+      debugPrint('ActiveCallPage media.connect failed: $e\n$st');
+      if (!mounted || _leaving || _cleanupStarted) return;
+      // If local Room is already up, ignore a late/false timeout error.
+      if (media.isConnected || media.isLocalMediaReady) {
+        setState(() {
+          _mediaConnecting = false;
+          _mediaError = null;
+        });
+        return;
+      }
       setState(() {
         _mediaConnecting = false;
         _mediaError = e.toString().replaceFirst('Bad state: ', '').replaceFirst(
@@ -215,16 +224,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   Future<void> _teardownAndPop() async {
     if (_leaving) return;
     _leaving = true;
-    final media = _media;
-    _media = null;
-    if (media != null) {
-      media.removeListener(_onMediaChanged);
-      try {
-        await media.disconnect();
-      } catch (_) {}
-      // disconnect() already stopped tracks / Room; dispose only marks dead.
-      media.dispose();
-    }
+    await _cleanupMediaOnce();
     if (!mounted) return;
     Navigator.of(context).pop();
   }
@@ -489,16 +489,18 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
 
   Widget _statusLine(CallLiveKitService? media) {
     String text;
-    if (_mediaConnecting) {
+    final locallyUp =
+        media != null && (media.isConnected || media.isLocalMediaReady);
+    if (locallyUp && media.hasRemoteParticipant) {
+      text = 'Connected';
+    } else if (locallyUp) {
+      text = 'Waiting for participant…';
+    } else if (_mediaConnecting) {
       text = 'Connecting…';
     } else if (media == null) {
-      text = 'Preparing call…';
-    } else if (!media.isConnected) {
-      text = media.status;
-    } else if (!media.hasRemoteParticipant) {
-      text = 'Waiting for friend…';
+      text = 'Connecting…';
     } else {
-      text = 'Connected';
+      text = media.status;
     }
 
     return Text(
@@ -514,7 +516,8 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     required bool isVideo,
     required CallLiveKitService? media,
   }) {
-    final connected = media?.isConnected == true;
+    final connected =
+        media != null && (media.isConnected || media.isLocalMediaReady);
     final muted = media != null && !media.isMicrophoneEnabled;
     final camOn = media?.isCameraEnabled == true;
     final speakerOn = media?.isSpeakerOn ?? true;

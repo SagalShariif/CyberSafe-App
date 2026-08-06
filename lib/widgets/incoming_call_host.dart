@@ -7,11 +7,12 @@ import 'package:flutter/material.dart';
 import '../models/call_model.dart';
 import '../pages/incoming_call_page.dart';
 import '../services/call_service.dart';
+import '../services/call_timing.dart';
 
 /// App-wide Stage 1 incoming-call listener.
 ///
-/// Owns one Firestore stream per signed-in user. Does not change AuthGate or
-/// navigation structure — mounted via [MaterialApp.builder].
+/// Owns one Firestore stream per signed-in user. Presents at most one
+/// incoming overlay via state (never queues `await Navigator.push`).
 class IncomingCallHost extends StatefulWidget {
   final Widget child;
   final GlobalKey<NavigatorState> navigatorKey;
@@ -27,11 +28,17 @@ class IncomingCallHost extends StatefulWidget {
 }
 
 class _IncomingCallHostState extends State<IncomingCallHost> {
+  static const Duration _staleAfter = Duration(seconds: 60);
+
   StreamSubscription<User?>? _authSub;
   StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _incomingSub;
   String? _uid;
-  String? _presentedCallId;
-  bool _presenting = false;
+
+  /// Currently displayed ringing call — at most one.
+  String? _displayedIncomingCallId;
+
+  /// Stale docs we already tried to close (avoid update spam).
+  final Set<String> _staleCleanupAttempted = {};
 
   @override
   void initState() {
@@ -62,8 +69,12 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
         CallService.resetIncomingStream(_uid!);
       }
       _uid = null;
-      _presentedCallId = null;
-      _presenting = false;
+      if (_displayedIncomingCallId != null && mounted) {
+        setState(() => _displayedIncomingCallId = null);
+      } else {
+        _displayedIncomingCallId = null;
+      }
+      _staleCleanupAttempted.clear();
       return;
     }
     if (_uid == uid && _incomingSub != null) return;
@@ -76,8 +87,9 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
       CallService.resetIncomingStream(_uid!);
     }
     _uid = uid;
-    _presentedCallId = null;
-    _presenting = false;
+    _displayedIncomingCallId = null;
+    _staleCleanupAttempted.clear();
+    // Single subscription — never recreated from build().
     _incomingSub = CallService.incomingRingingStream(uid).listen(
       _onIncomingSnap,
       onError: (Object e, StackTrace st) {
@@ -86,59 +98,157 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
     );
   }
 
-  void _onIncomingSnap(QuerySnapshot<Map<String, dynamic>> snap) {
-    if (_uid == null) return;
-
-    // Prefer the oldest ringing invite.
-    final docs = [...snap.docs]..sort((a, b) {
-      final aAt = a.data()['createdAt'];
-      final bAt = b.data()['createdAt'];
-      if (aAt is Timestamp && bAt is Timestamp) {
-        return aAt.compareTo(bAt);
-      }
-      return a.id.compareTo(b.id);
-    });
-
-    if (docs.isEmpty) {
-      _presentedCallId = null;
-      _presenting = false;
-      return;
+  bool _isStale(CallModel call) {
+    final created = call.createdAt;
+    if (created == null) {
+      // Server timestamp may still resolve — treat missing age as eligible briefly.
+      return false;
     }
-
-    final call = CallModel.fromFirestore(docs.first);
-    if (call.id == _presentedCallId || _presenting) return;
-    if (call.callerId == _uid) return;
-
-    _presentedCallId = call.id;
-    _presenting = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _presentIncoming(call.id);
-    });
+    return DateTime.now().difference(created) > _staleAfter;
   }
 
-  Future<void> _presentIncoming(String callId) async {
-    final nav = widget.navigatorKey.currentState;
-    if (nav == null) {
-      _presenting = false;
-      _presentedCallId = null;
+  void _onIncomingSnap(QuerySnapshot<Map<String, dynamic>> snap) {
+    final uid = _uid;
+    if (uid == null) return;
+
+    final fresh = <CallModel>[];
+    final stale = <CallModel>[];
+
+    for (final doc in snap.docs) {
+      final call = CallModel.fromFirestore(doc);
+      CallTiming.ensureStarted(
+        call.id,
+        'snapshot_received',
+        createdAt: call.createdAt,
+      );
+      CallTiming.mark(
+        call.id,
+        'eligibility_checked',
+        createdAt: call.createdAt,
+      );
+
+      if (call.status != CallModel.statusRinging) continue;
+      if (call.receiverId != uid) continue;
+      if (call.callerId == uid) continue;
+
+      if (_isStale(call)) {
+        stale.add(call);
+      } else {
+        fresh.add(call);
+      }
+    }
+
+    for (final call in stale) {
+      CallTiming.mark(
+        call.id,
+        'stale_check_complete',
+        createdAt: call.createdAt,
+      );
+      if (_staleCleanupAttempted.contains(call.id)) continue;
+      _staleCleanupAttempted.add(call.id);
+      debugPrint(
+        'IncomingCallHost: marking stale ringing call as ended '
+        'callId=${call.id} createdAt=${call.createdAt}',
+      );
+      unawaited(CallService.markRingingCallMissed(callId: call.id, userId: uid));
+      if (_displayedIncomingCallId == call.id) {
+        _clearDisplayed('stale');
+      }
+    }
+
+    // Newest first among fresh ringing invites.
+    fresh.sort((a, b) {
+      final aAt = a.createdAt;
+      final bAt = b.createdAt;
+      if (aAt != null && bAt != null) return bAt.compareTo(aAt);
+      if (aAt != null) return -1;
+      if (bAt != null) return 1;
+      return b.id.compareTo(a.id);
+    });
+
+    if (fresh.isNotEmpty) {
+      CallTiming.mark(
+        fresh.first.id,
+        'stale_check_complete',
+        createdAt: fresh.first.createdAt,
+      );
+    }
+
+    if (fresh.isEmpty) {
+      if (_displayedIncomingCallId != null) {
+        // Displayed call left the ringing query (accepted/declined/ended).
+        final stillThere = snap.docs.any((d) => d.id == _displayedIncomingCallId);
+        if (!stillThere) {
+          _clearDisplayed('left_ringing_query');
+        }
+      }
       return;
     }
 
-    try {
-      await nav.push(
-        MaterialPageRoute<void>(
-          fullscreenDialog: true,
-          builder: (_) => IncomingCallPage(callId: callId),
-        ),
+    final next = fresh.first;
+
+    // Already showing this call — ignore repeat snapshots.
+    if (_displayedIncomingCallId == next.id) {
+      return;
+    }
+
+    // Another call already displayed — do not open a second overlay.
+    if (_displayedIncomingCallId != null) {
+      debugPrint(
+        'IncomingCallHost: skipping callId=${next.id} — already displaying '
+        '$_displayedIncomingCallId',
       );
-    } finally {
-      if (_presentedCallId == callId) {
-        _presentedCallId = null;
-      }
-      _presenting = false;
+      return;
+    }
+
+    CallTiming.mark(next.id, 'overlay_requested', createdAt: next.createdAt);
+    _showIncoming(next);
+  }
+
+  void _showIncoming(CallModel call) {
+    if (!mounted) return;
+    setState(() => _displayedIncomingCallId = call.id);
+    CallTiming.mark(call.id, 'overlay_displayed', createdAt: call.createdAt);
+    debugPrint(
+      'IncomingCallHost: overlay displayed callId=${call.id} '
+      '(single active ringing UI)',
+    );
+  }
+
+  void _clearDisplayed(String reason) {
+    final id = _displayedIncomingCallId;
+    if (id == null) return;
+    debugPrint('IncomingCallHost: clear displayed callId=$id reason=$reason');
+    if (mounted) {
+      setState(() => _displayedIncomingCallId = null);
+    } else {
+      _displayedIncomingCallId = null;
+    }
+  }
+
+  void _onIncomingClosed(String callId) {
+    if (_displayedIncomingCallId == callId) {
+      _clearDisplayed('page_closed');
     }
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) {
+    // Overlay is state-driven — never create streams/listeners here.
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (_displayedIncomingCallId != null)
+          Positioned.fill(
+            child: IncomingCallPage(
+              key: ValueKey<String>(_displayedIncomingCallId!),
+              callId: _displayedIncomingCallId!,
+              navigatorKey: widget.navigatorKey,
+              onClosed: () => _onIncomingClosed(_displayedIncomingCallId!),
+            ),
+          ),
+      ],
+    );
+  }
 }

@@ -108,6 +108,7 @@ class CallRoundButton extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback? onPressed;
+  final bool showSpinner;
 
   const CallRoundButton({
     super.key,
@@ -115,6 +116,7 @@ class CallRoundButton extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.onPressed,
+    this.showSpinner = false,
   });
 
   @override
@@ -122,15 +124,25 @@ class CallRoundButton extends StatelessWidget {
     return Column(
       children: [
         Material(
-          color: onPressed == null ? color.withValues(alpha: 0.45) : color,
+          color: onPressed == null && !showSpinner
+              ? color.withValues(alpha: 0.45)
+              : color,
           shape: const CircleBorder(),
           child: InkWell(
             customBorder: const CircleBorder(),
-            onTap: onPressed,
+            onTap: showSpinner ? null : onPressed,
             child: SizedBox(
               width: 68,
               height: 68,
-              child: Icon(icon, color: Colors.white, size: 30),
+              child: showSpinner
+                  ? const Padding(
+                      padding: EdgeInsets.all(18),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: Colors.white,
+                      ),
+                    )
+                  : Icon(icon, color: Colors.white, size: 30),
             ),
           ),
         ),
