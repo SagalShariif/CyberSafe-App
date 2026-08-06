@@ -26,8 +26,10 @@ dependencies:
   just_audio: ^0.10.4
   permission_handler: ^12.0.1
   path_provider: ^2.1.5
-  flutter_webrtc: ^1.5.2
-  livekit_client: 2.5.0+hotfix.3
+  # Keep flutter_webrtc aligned with livekit_client's pinned WebRTC SDK.
+  flutter_webrtc: 1.3.0
+  # Highest 2.x that resolves on Flutter 3.32 / meta 1.16 (2.6.5+ needs meta ^1.17).
+  livekit_client: 2.6.4
 
 dev_dependencies:
   flutter_test:

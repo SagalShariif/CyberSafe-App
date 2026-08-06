@@ -48,9 +48,10 @@ class _OutgoingCallPageState extends State<OutgoingCallPage> {
 
     if (call.isAccepted && !_navigatedToActive) {
       _navigatedToActive = true;
+      // Pass Stage 1 widget.callId unchanged (same Firestore document ID).
       Navigator.of(context).pushReplacement(
         MaterialPageRoute<void>(
-          builder: (_) => ActiveCallPage(callId: call.id),
+          builder: (_) => ActiveCallPage(callId: widget.callId),
         ),
       );
       return;

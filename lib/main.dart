@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
+import 'package:livekit_client/livekit_client.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'firebase_options.dart';
 import 'config/supabase_config.dart';
@@ -38,6 +39,10 @@ void main() async {
   debugPrint(
     'Firebase initialized: projectId=${app.options.projectId}, appId=${app.options.appId}',
   );
+
+  // Once per process — required before LiveKit Room APIs (calls + Live).
+  await LiveKitClient.initialize();
+  debugPrint('LiveKitClient.initialize complete');
 
   if (SupabaseConfig.isConfigured) {
     await Supabase.initialize(

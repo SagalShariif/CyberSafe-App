@@ -52,7 +52,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     _media = null;
     if (media != null) {
       media.removeListener(_onMediaChanged);
-      unawaited(media.disconnect());
+      // Single cleanup path — CallLiveKitService.dispose tears down Room once.
       media.dispose();
     }
     super.dispose();
@@ -137,13 +137,31 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         return;
       }
 
+      // Stage 1 navigation callId is the sole source of truth — never invent
+      // a new id and never send LiveKit roomName as call_id.
+      final documentCallId = CallLiveKitService.normalizeCallDocumentId(
+        widget.callId,
+      );
+      final roomName = CallLiveKitService.roomNameForCallId(documentCallId);
+      debugPrint(
+        '[LK-TRACE] ActiveCallPage BEFORE media.connect\n'
+        'widget.callId=${widget.callId}\n'
+        'documentCallId=$documentCallId\n'
+        'roomName=$roomName\n'
+        'call.docId=${call.id}\n'
+        'call.roomName=${call.roomName}\n'
+        'uid=${user.uid}\n'
+        'enableCamera=$enableCamera',
+      );
+
       await media.connect(
-        callId: call.id,
-        roomName: call.roomName,
+        callId: documentCallId,
+        roomName: roomName,
         participantIdentity: user.uid,
         participantName: displayName.isNotEmpty ? displayName : 'User',
         enableCamera: enableCamera,
       );
+      debugPrint('[LK-TRACE] ActiveCallPage AFTER media.connect ok');
       if (!mounted) return;
       setState(() {
         _mediaConnecting = false;
@@ -154,8 +172,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
           );
         }
       });
-    } catch (e) {
-      debugPrint('ActiveCallPage media connect error: $e');
+    } catch (e, st) {
+      debugPrint('[LK-TRACE] ActiveCallPage media.connect OUTER catch');
+      debugPrint(e.toString());
+      debugPrint(st.toString());
       if (!mounted) return;
       setState(() {
         _mediaConnecting = false;
@@ -202,6 +222,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       try {
         await media.disconnect();
       } catch (_) {}
+      // disconnect() already stopped tracks / Room; dispose only marks dead.
       media.dispose();
     }
     if (!mounted) return;
