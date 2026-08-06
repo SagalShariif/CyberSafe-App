@@ -106,44 +106,84 @@ class CallService {
     return CallModel.fromFirestore(snap);
   }
 
+  /// Receiver accepts a ringing call (status → accepted).
+  ///
+  /// Uses a single read + direct update (not [runTransaction]). Accept only
+  /// writes `status` and `answeredAt`; a transaction is unnecessary and has
+  /// been slow / timing out on physical Android.
   static Future<void> acceptCall({
     required String callId,
     required String userId,
   }) async {
+    const acceptTimeout = Duration(seconds: 20);
+    const offlineMessage =
+        'Unable to accept the call. Check your connection and try again.';
+
     CallTiming.mark(callId, 'accept_firestore_start');
     final ref = callRef(callId);
     try {
-      await FirebaseFirestore.instance
-          .runTransaction((tx) async {
-            final snap = await tx.get(ref);
-            if (!snap.exists) {
-              throw StateError('Call not found.');
-            }
-            final call = CallModel.fromFirestore(snap);
-            if (call.receiverId != userId) {
-              throw StateError('Only the receiver can accept this call.');
-            }
-            if (!call.isRinging) {
-              throw StateError('This call is no longer ringing.');
-            }
-            tx.update(ref, {
-              'status': CallModel.statusAccepted,
-              'answeredAt': FieldValue.serverTimestamp(),
-            });
+      CallTiming.mark(callId, 'accept_read_start');
+      debugPrint('accept_read_start callId=$callId');
+      final snap = await ref.get().timeout(
+        acceptTimeout,
+        onTimeout: () {
+          throw TimeoutException(offlineMessage);
+        },
+      );
+      CallTiming.mark(callId, 'accept_read_complete');
+      debugPrint(
+        'accept_read_complete callId=$callId exists=${snap.exists}',
+      );
+
+      if (!snap.exists) {
+        throw StateError('Call not found.');
+      }
+      final call = CallModel.fromFirestore(snap);
+      if (call.receiverId != userId) {
+        throw StateError('Only the receiver can accept this call.');
+      }
+      if (!call.isRinging) {
+        throw StateError('This call is no longer ringing.');
+      }
+
+      CallTiming.mark(callId, 'accept_update_start');
+      debugPrint('accept_update_start callId=$callId');
+      await ref
+          .update({
+            'status': CallModel.statusAccepted,
+            'answeredAt': FieldValue.serverTimestamp(),
           })
           .timeout(
-            const Duration(seconds: 10),
+            acceptTimeout,
             onTimeout: () {
-              throw TimeoutException(
-                'Accept timed out after 10 seconds. Check your connection and try again.',
-              );
+              throw TimeoutException(offlineMessage);
             },
           );
+      CallTiming.mark(callId, 'accept_update_complete');
       CallTiming.mark(callId, 'accept_firestore_complete');
       CallTiming.mark(callId, 'firestore_status_accepted');
-    } catch (e, st) {
+      debugPrint('accept_update_complete callId=$callId');
+    } on FirebaseException catch (e, st) {
+      CallTiming.mark(callId, 'accept_error');
       CallTiming.mark(callId, 'accept_firestore_error');
-      debugPrint('CallService.acceptCall error callId=$callId: $e\n$st');
+      debugPrint(
+        'accept_error callId=$callId code=${e.code} message=${e.message}\n$st',
+      );
+      if (e.code == 'unavailable' ||
+          e.code == 'deadline-exceeded' ||
+          e.code == 'network-request-failed') {
+        throw StateError(offlineMessage);
+      }
+      rethrow;
+    } on TimeoutException catch (e, st) {
+      CallTiming.mark(callId, 'accept_error');
+      CallTiming.mark(callId, 'accept_firestore_error');
+      debugPrint('accept_error callId=$callId: $e\n$st');
+      throw TimeoutException(offlineMessage);
+    } catch (e, st) {
+      CallTiming.mark(callId, 'accept_error');
+      CallTiming.mark(callId, 'accept_firestore_error');
+      debugPrint('accept_error callId=$callId: $e\n$st');
       rethrow;
     }
   }
@@ -274,14 +314,25 @@ class CallService {
         .limit(20)
         .get();
 
+    final now = DateTime.now();
     for (final doc in snap.docs) {
       final call = CallModel.fromFirestore(doc);
-      if (call.participantIds.contains(userIdB)) {
-        throw StateError(
-          'A call is already in progress with this user. '
-          'End or finish the current call first.',
+      if (!call.participantIds.contains(userIdB)) continue;
+
+      // Ignore stale ringing leftovers — they block the first tap otherwise.
+      if (call.isRinging &&
+          call.createdAt != null &&
+          now.difference(call.createdAt!) > const Duration(seconds: 60)) {
+        unawaited(
+          markRingingCallMissed(callId: call.id, userId: userIdA),
         );
+        continue;
       }
+
+      throw StateError(
+        'A call is already in progress with this user. '
+        'End or finish the current call first.',
+      );
     }
   }
 }

@@ -1517,24 +1517,38 @@ class _ChatHeaderState extends State<_ChatHeader> {
   }
 
   Future<void> _startCall(String type) async {
+    // Sync guard — blocks a second tap before setState rebuilds.
     if (_startingCall || !widget.canCall) return;
-    final callerId = FirebaseAuth.instance.currentUser?.uid;
-    if (callerId == null || callerId.isEmpty) return;
+    _startingCall = true;
+    setState(() {});
 
-    setState(() => _startingCall = true);
+    debugPrint('CALL BUTTON TAPPED type=$type');
+    final callerId = FirebaseAuth.instance.currentUser?.uid;
+    if (callerId == null || callerId.isEmpty) {
+      if (mounted) setState(() => _startingCall = false);
+      return;
+    }
+
     try {
+      debugPrint('CALL CREATE START');
       final call = await CallService.startCall(
         callerId: callerId,
         receiverId: widget.otherUserId,
         type: type,
       );
+      debugPrint('CALL DOCUMENT CREATED callId=${call.id}');
       if (!mounted) return;
-      await Navigator.of(context).push(
+
+      debugPrint('OUTGOING PAGE PUSH START');
+      // Root navigator: ChatPanel is often embedded beside the sidebar;
+      // a local push would only fill the chat column (tiny call UI).
+      await Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute<void>(
           fullscreenDialog: true,
           builder: (_) => OutgoingCallPage(callId: call.id),
         ),
       );
+      debugPrint('OUTGOING PAGE PUSH COMPLETE');
     } catch (e) {
       if (!mounted) return;
       final message = e.toString().replaceFirst('Bad state: ', '').replaceFirst(
@@ -1545,7 +1559,11 @@ class _ChatHeaderState extends State<_ChatHeader> {
         SnackBar(content: Text(message)),
       );
     } finally {
-      if (mounted) setState(() => _startingCall = false);
+      if (mounted) {
+        setState(() => _startingCall = false);
+      } else {
+        _startingCall = false;
+      }
     }
   }
 

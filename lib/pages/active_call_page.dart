@@ -50,32 +50,49 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   void dispose() {
     _sub?.cancel();
     _ticker?.cancel();
-    unawaited(_cleanupMediaOnce());
+    // Only ActiveCallPage owns CallLiveKitService — tear down with an explicit reason.
+    unawaited(_cleanupMediaOnce(reason: 'widget_disposed'));
     super.dispose();
   }
 
-  Future<void> _cleanupMediaOnce() async {
-    if (_cleanupStarted) return;
+  Future<void> _cleanupMediaOnce({required String reason}) async {
+    if (_cleanupStarted) {
+      debugPrint(
+        'ActiveCallPage cleanup skipped — already started '
+        '(requested reason=$reason callId=${widget.callId})',
+      );
+      return;
+    }
     _cleanupStarted = true;
     final media = _media;
     _media = null;
-    if (media == null) return;
+    debugPrint(
+      'ActiveCallPage CLEANUP START reason=$reason callId=${widget.callId} '
+      'hadMedia=${media != null}',
+    );
+    debugPrint(StackTrace.current.toString());
+    if (media == null) {
+      CallTiming.clear(widget.callId);
+      return;
+    }
     media.removeListener(_onMediaChanged);
+    // Single teardown path: disconnect() runs Room cleanup once;
+    // dispose() only marks the ChangeNotifier dead (skips second Room dispose).
     try {
-      await media.disconnect();
+      await media.disconnect(reason: reason);
     } catch (_) {}
     media.dispose();
     CallTiming.clear(widget.callId);
   }
 
   void _onMediaChanged() {
-    if (!mounted) return;
+    if (!mounted || _cleanupStarted || _leaving) return;
     setState(() {});
   }
 
   void _onCallSnap(DocumentSnapshot<Map<String, dynamic>> snap) {
     if (!snap.exists) {
-      unawaited(_teardownAndPop());
+      unawaited(_teardownAndPop(reason: 'call_status_ended'));
       return;
     }
     final call = CallModel.fromFirestore(snap);
@@ -84,7 +101,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     _refreshElapsed();
 
     if (call.isTerminal) {
-      unawaited(_teardownAndPop());
+      final reason = call.status == CallModel.statusDeclined
+          ? 'remote_declined'
+          : 'call_status_ended';
+      unawaited(_teardownAndPop(reason: reason));
       return;
     }
 
@@ -135,15 +155,21 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       }
     }
 
+    // ActiveCallPage is the sole owner of CallLiveKitService for this call.
     final media = CallLiveKitService();
     media.addListener(_onMediaChanged);
     _media = media;
+    debugPrint(
+      'ActiveCallPage media owner created callId=${widget.callId} '
+      'serviceHash=${media.hashCode}',
+    );
 
     try {
       final displayName = await UserService.getDisplayName(user.uid);
       if (!mounted || _leaving) {
-        await media.disconnect();
-        media.dispose();
+        // Page left before connect — do not leave an orphan service.
+        _media = media;
+        await _cleanupMediaOnce(reason: 'widget_disposed');
         return;
       }
 
@@ -154,6 +180,9 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       );
       final roomName = CallLiveKitService.roomNameForCallId(documentCallId);
 
+      debugPrint(
+        'ActiveCallPage media.connect start callId=$documentCallId',
+      );
       await media.connect(
         callId: documentCallId,
         roomName: roomName,
@@ -162,6 +191,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         enableCamera: enableCamera,
       );
       CallTiming.mark(documentCallId, 'active_page_media_connect_returned');
+      debugPrint(
+        'ActiveCallPage media connect returned callId=$documentCallId '
+        'connected=${media.isConnected} localReady=${media.isLocalMediaReady}',
+      );
       if (!mounted || _leaving || _cleanupStarted) return;
       setState(() {
         _mediaConnecting = false;
@@ -180,6 +213,9 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       if (!mounted || _leaving || _cleanupStarted) return;
       // If local Room is already up, ignore a late/false timeout error.
       if (media.isConnected || media.isLocalMediaReady) {
+        debugPrint(
+          'ActiveCallPage ignoring error after local media ready: $e',
+        );
         setState(() {
           _mediaConnecting = false;
           _mediaError = null;
@@ -221,12 +257,12 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     setState(() => _elapsed = next.isNegative ? Duration.zero : next);
   }
 
-  Future<void> _teardownAndPop() async {
+  Future<void> _teardownAndPop({required String reason}) async {
     if (_leaving) return;
     _leaving = true;
-    await _cleanupMediaOnce();
+    await _cleanupMediaOnce(reason: reason);
     if (!mounted) return;
-    Navigator.of(context).pop();
+    Navigator.of(context, rootNavigator: true).pop();
   }
 
   Future<void> _end() async {
@@ -236,7 +272,9 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     setState(() => _busy = true);
     try {
       await CallService.endCall(callId: widget.callId, userId: uid);
-      // Stream listener will teardown + pop when status becomes ended.
+      // Own the media teardown immediately — do not wait for a second
+      // stream-driven dispose that could race with the remote peer.
+      await _teardownAndPop(reason: 'user_ended_call');
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

@@ -37,6 +37,8 @@ class CallLiveKitService extends ChangeNotifier {
   static const Duration prepareConnectionTimeout = Duration(seconds: 3);
 
   /// Explicit WebRTC voice processing for private calls (supported by livekit_client).
+  /// stopAudioCaptureOnMute: false — mute must not tear down the track, otherwise
+  /// unmute can publish a second microphone publication.
   static const AudioCaptureOptions callAudioCaptureOptions = AudioCaptureOptions(
     echoCancellation: true,
     noiseSuppression: true,
@@ -44,10 +46,13 @@ class CallLiveKitService extends ChangeNotifier {
     highPassFilter: false,
     typingNoiseDetection: true,
     voiceIsolation: true,
+    stopAudioCaptureOnMute: false,
   );
 
   Room? _room;
   EventsListener<RoomEvent>? _listener;
+  /// Single microphone publication for this call — mute/unmute only, never republish.
+  LocalTrackPublication? _micPublication;
   bool _disposed = false;
   bool _connecting = false;
   /// Once true, disconnect/dispose of the Room runs at most once for this instance.
@@ -55,6 +60,8 @@ class CallLiveKitService extends ChangeNotifier {
   /// True after Room.connect + local mic (and cam when applicable) succeed.
   bool _localMediaReady = false;
   int _connectGeneration = 0;
+  /// Cancels an in-flight Room.connect watchdog so a late timeout cannot dispose a live room.
+  Timer? _roomConnectWatchdog;
   String? _activeCallId;
   String _status = 'Idle';
   Object? _lastError;
@@ -118,11 +125,13 @@ class CallLiveKitService extends ChangeNotifier {
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    // Never notify after ChangeNotifier.dispose or during Room teardown.
+    if (_disposed || _cleanupStarted) return;
+    notifyListeners();
   }
 
   void _setStatus(String value) {
-    if (_disposed) return;
+    if (_disposed || _cleanupStarted) return;
     _status = value;
     _notify();
   }
@@ -234,6 +243,7 @@ class CallLiveKitService extends ChangeNotifier {
       'fullUrl=$uri',
     );
 
+    debugPrint('CALL TOKEN REQUEST START callId=$normalizedCallId');
     CallTiming.mark(normalizedCallId, 'calls_token_request_starts');
     final response = await http
         .post(
@@ -252,6 +262,10 @@ class CallLiveKitService extends ChangeNotifier {
         )
         .timeout(tokenHttpTimeout);
     CallTiming.mark(normalizedCallId, 'calls_token_response_received');
+    debugPrint(
+      'CALL TOKEN REQUEST COMPLETE callId=$normalizedCallId '
+      'status=${response.statusCode}',
+    );
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       debugPrint(
@@ -294,33 +308,45 @@ class CallLiveKitService extends ChangeNotifier {
     );
   }
 
+  /// Idempotent Room teardown. Safe to call from End Call, status listener,
+  /// connect failure, and [dispose] — runs exactly once.
   Future<void> _cleanupRoomOnce({
+    required String reason,
     Room? room,
     EventsListener<RoomEvent>? listener,
   }) async {
-    if (_cleanupStarted) return;
+    if (_cleanupStarted) {
+      debugPrint('CALL CLEANUP skipped — already started (requested reason=$reason)');
+      return;
+    }
     _cleanupStarted = true;
     _localMediaReady = false;
+    _connecting = false;
 
     final targetRoom = room ?? _room;
     final targetListener = listener ?? _listener;
-    if (identical(_room, targetRoom)) {
-      _room = null;
-    }
-    if (identical(_listener, targetListener)) {
-      _listener = null;
-    }
+    // Clear service refs first so late Room events cannot re-enter UI/notify.
+    _room = null;
+    _listener = null;
+    _micPublication = null;
+    _micEnabled = false;
+    _cameraEnabled = false;
+    _remoteParticipantConnected = false;
+    _remoteDisplayName = null;
 
-    final local = targetRoom?.localParticipant;
-    if (local != null) {
+    debugPrint(
+      'CALL CLEANUP START reason=$reason '
+      'roomHash=${targetRoom?.hashCode} '
+      'listener=${targetListener != null}',
+    );
+    debugPrint(StackTrace.current.toString());
+
+    // Detach listeners before disconnect so emissions cannot hit handlers.
+    if (targetRoom != null) {
       try {
-        await local.setMicrophoneEnabled(false);
-      } catch (_) {}
-      try {
-        await local.setCameraEnabled(false);
+        targetRoom.removeListener(_onRoomChanged);
       } catch (_) {}
     }
-
     if (targetListener != null) {
       try {
         await targetListener.dispose();
@@ -328,24 +354,62 @@ class CallLiveKitService extends ChangeNotifier {
     }
 
     if (targetRoom != null) {
+      // Best-effort mute once; do not dispose publications individually —
+      // Room.disconnect / Room.dispose owns track teardown.
+      final local = targetRoom.localParticipant;
+      if (local != null) {
+        try {
+          final mic = local.getTrackPublicationBySource(TrackSource.microphone);
+          if (mic != null) {
+            await mic.mute(stopOnMute: false);
+          }
+        } catch (_) {}
+        try {
+          await local.setCameraEnabled(false);
+        } catch (_) {}
+      }
       try {
-        targetRoom.removeListener(_onRoomChanged);
-      } catch (_) {}
-      try {
-        final state = targetRoom.connectionState;
-        if (state != ConnectionState.disconnected) {
+        if (targetRoom.connectionState != ConnectionState.disconnected) {
           await targetRoom.disconnect();
         }
       } catch (_) {}
       try {
         await targetRoom.dispose();
-      } catch (_) {}
+      } catch (e) {
+        debugPrint('CALL CLEANUP room.dispose ignored: $e');
+      }
     }
 
-    _micEnabled = false;
-    _cameraEnabled = false;
-    _remoteParticipantConnected = false;
-    _remoteDisplayName = null;
+    debugPrint('CALL CLEANUP COMPLETE reason=$reason');
+  }
+
+  Future<void> _abortConnectIfStale({
+    required int generation,
+    required Room? room,
+    required EventsListener<RoomEvent>? listener,
+  }) async {
+    if (!_disposed && generation == _connectGeneration && !_cleanupStarted) {
+      return;
+    }
+    // Never tear down a room that already finished local join successfully
+    // due only to a generation bump — ActiveCallPage dispose/disconnect owns
+    // that teardown with an explicit reason.
+    if (_localMediaReady && !_cleanupStarted) {
+      debugPrint(
+        'CALL CLEANUP skipped — local join already complete '
+        '(disposed=$_disposed generationMatch=${generation == _connectGeneration})',
+      );
+      return;
+    }
+    if (_cleanupStarted) {
+      throw StateError('Call connect aborted — cleanup already in progress.');
+    }
+    await _cleanupRoomOnce(
+      reason: _disposed ? 'widget_disposed' : 'connection_failed',
+      room: room,
+      listener: listener,
+    );
+    throw StateError('Call connect aborted before local media was ready.');
   }
 
   /// Connect, then publish mic (and camera for video). Never publish before connect.
@@ -395,7 +459,9 @@ class CallLiveKitService extends ChangeNotifier {
         participantName: participantName,
         callId: normalizedCallId,
       );
-      if (_disposed || generation != _connectGeneration) return;
+      if (_disposed || generation != _connectGeneration) {
+        throw StateError('Call connect aborted before Room was created.');
+      }
 
       final serverUrl = validateLiveKitServerUrl(tokenResult.serverUrl);
       final participantToken = tokenResult.participantToken.trim();
@@ -403,7 +469,8 @@ class CallLiveKitService extends ChangeNotifier {
         throw StateError('LiveKit token is empty after token OK.');
       }
 
-      // Voice: earpiece by default (reduces acoustic echo). Video: speaker.
+      // Voice: earpiece by default (reduces acoustic echo).
+      // Video: speaker on (expected for video). User can toggle either way.
       final preferSpeaker = enableCamera;
       final roomOptions = RoomOptions(
         adaptiveStream: true,
@@ -420,17 +487,19 @@ class CallLiveKitService extends ChangeNotifier {
       _listener = listener;
       _speakerOn = preferSpeaker;
       _attachListeners(room, listener);
+      final activeRoom = room;
+      final activeListener = listener;
       debugPrint(
-        'CALL ROOM CREATED roomHash=${room.hashCode} '
+        'CALL ROOM CREATED roomHash=${activeRoom.hashCode} '
         'echoCancellation=${callAudioCaptureOptions.echoCancellation} '
         'noiseSuppression=${callAudioCaptureOptions.noiseSuppression} '
         'autoGainControl=${callAudioCaptureOptions.autoGainControl} '
-        'speakerOn=$preferSpeaker',
+        'speakerRoute=${preferSpeaker ? 'loudspeaker' : 'earpiece'}',
       );
 
       // Bounded warm-up only — never block multi-minute on region/DNS.
       try {
-        await room
+        await activeRoom
             .prepareConnection(serverUrl, participantToken)
             .timeout(prepareConnectionTimeout);
       } on TimeoutException {
@@ -441,48 +510,109 @@ class CallLiveKitService extends ChangeNotifier {
       } catch (e) {
         debugPrint('CallLiveKitService: prepareConnection warning: $e');
       }
-      if (_disposed || generation != _connectGeneration) {
-        await _cleanupRoomOnce(room: room, listener: listener);
-        return;
-      }
+      await _abortConnectIfStale(
+        generation: generation,
+        room: activeRoom,
+        listener: activeListener,
+      );
 
       _setStatus('Connecting…');
-      debugPrint('ROOM.CONNECT START roomHash=${room.hashCode}');
+      debugPrint('ROOM.CONNECT START roomHash=${activeRoom.hashCode}');
       CallTiming.mark(normalizedCallId, 'room_connect_starts');
+      _roomConnectWatchdog?.cancel();
+      var roomConnectCompleted = false;
+      _roomConnectWatchdog = Timer(roomConnectTimeout, () {
+        if (roomConnectCompleted || _localMediaReady) {
+          debugPrint(
+            'ROOM.CONNECT WATCHDOG ignored — connect already completed '
+            'roomHash=${activeRoom.hashCode}',
+          );
+          return;
+        }
+        debugPrint(
+          'ROOM.CONNECT WATCHDOG FIRED roomHash=${activeRoom.hashCode} — '
+          'forcing disconnect of in-flight connect only',
+        );
+        // Force the await below to fail; do not run full service cleanup here.
+        unawaited(activeRoom.disconnect());
+      });
       try {
-        await room
-            .connect(
-              serverUrl,
-              participantToken,
-              connectOptions: const ConnectOptions(autoSubscribe: true),
-            )
-            .timeout(roomConnectTimeout);
-        debugPrint('ROOM.CONNECT COMPLETE roomHash=${room.hashCode}');
+        await activeRoom.connect(
+          serverUrl,
+          participantToken,
+          connectOptions: const ConnectOptions(autoSubscribe: true),
+        );
+        roomConnectCompleted = true;
+        _roomConnectWatchdog?.cancel();
+        _roomConnectWatchdog = null;
+        debugPrint('ROOM.CONNECT COMPLETE roomHash=${activeRoom.hashCode}');
         CallTiming.mark(normalizedCallId, 'room_connect_completes');
       } catch (e, st) {
-        debugPrint('ROOM.CONNECT FAILED: $e');
-        debugPrint(st.toString());
-        rethrow;
+        _roomConnectWatchdog?.cancel();
+        _roomConnectWatchdog = null;
+        if (roomConnectCompleted || _localMediaReady) {
+          debugPrint(
+            'ROOM.CONNECT ignoring late error after complete: $e',
+          );
+        } else {
+          debugPrint('ROOM.CONNECT FAILED: $e');
+          debugPrint(st.toString());
+          rethrow;
+        }
       }
 
-      if (_disposed || generation != _connectGeneration) {
-        await _cleanupRoomOnce(room: room, listener: listener);
-        return;
-      }
+      await _abortConnectIfStale(
+        generation: generation,
+        room: activeRoom,
+        listener: activeListener,
+      );
 
-      final local = room.localParticipant;
+      final local = activeRoom.localParticipant;
       if (local == null) {
         throw StateError('Local participant missing after connect.');
       }
 
       _setStatus('Connecting…');
       try {
+        debugPrint(
+          'CALL AUDIO CAPTURE REQUESTED '
+          'echoCancellation=${callAudioCaptureOptions.echoCancellation} '
+          'noiseSuppression=${callAudioCaptureOptions.noiseSuppression} '
+          'autoGainControl=${callAudioCaptureOptions.autoGainControl} '
+          'voiceIsolation=${callAudioCaptureOptions.voiceIsolation} '
+          'typingNoiseDetection=${callAudioCaptureOptions.typingNoiseDetection} '
+          'highPassFilter=${callAudioCaptureOptions.highPassFilter} '
+          'stopAudioCaptureOnMute=${callAudioCaptureOptions.stopAudioCaptureOnMute}',
+        );
+        if (local.audioTrackPublications.length > 1) {
+          debugPrint(
+            'CALL MIC ERROR before initial enable '
+            'localMicPublications=${local.audioTrackPublications.length} — '
+            'refusing additional publish',
+          );
+        }
         await local.setMicrophoneEnabled(
           true,
           audioCaptureOptions: callAudioCaptureOptions,
         );
+        _micPublication =
+            local.getTrackPublicationBySource(TrackSource.microphone) ??
+            (local.audioTrackPublications.isNotEmpty
+                ? local.audioTrackPublications.first
+                : null);
         _micEnabled = true;
-        debugPrint('MICROPHONE ENABLED');
+        debugPrint(
+          'MICROPHONE ENABLED '
+          'localMicPublications=${local.audioTrackPublications.length} '
+          'micPubSid=${_micPublication?.sid} '
+          '(single publish path — no second mic track)',
+        );
+        if (local.audioTrackPublications.length > 1) {
+          debugPrint(
+            'CALL MIC ERROR after initial enable '
+            'localMicPublications=${local.audioTrackPublications.length}',
+          );
+        }
         CallTiming.mark(normalizedCallId, 'microphone_enabled');
       } catch (e) {
         throw StateError('Microphone could not be enabled: $e');
@@ -505,21 +635,51 @@ class CallLiveKitService extends ChangeNotifier {
 
       if (lkPlatformIsMobile()) {
         try {
-          // Android communication mode is applied by LiveKit NativeAudioManagement
-          // on Room.connect. Route: earpiece for voice, speaker for video.
-          await room.setSpeakerOn(preferSpeaker);
+          // Android: LiveKit NativeAudioManagement.start() on Room.connect
+          // sets AndroidAudioConfiguration.communication.
+          // Voice → earpiece; video → loudspeaker. User Speaker toggle switches.
+          await activeRoom.setSpeakerOn(preferSpeaker);
           _speakerOn = preferSpeaker;
+          debugPrint(
+            'CALL SPEAKER ROUTE set (mobile) '
+            'route=${preferSpeaker ? 'loudspeaker' : 'earpiece'} '
+            'androidAudioSession=communication '
+            'roomHash=${activeRoom.hashCode}',
+          );
         } catch (e) {
           debugPrint('CallLiveKitService: setSpeakerOn failed: $e');
         }
+      } else {
+        debugPrint(
+          'CALL SPEAKER ROUTE skipped on web/desktop — '
+          'no earpiece route; UI preference only '
+          'speakerOn=$preferSpeaker',
+        );
       }
 
-      if (_disposed || generation != _connectGeneration) {
-        await _cleanupRoomOnce(room: room, listener: listener);
-        return;
+      // Refuse to mark ready if dispose/disconnect already tore the room down.
+      if (_cleanupStarted || _disposed) {
+        debugPrint(
+          'CALL CONNECT aborted after media setup — cleanup already started '
+          'disposed=$_disposed cleanup=$_cleanupStarted',
+        );
+        throw StateError('Call connect aborted during local media setup.');
       }
 
+      // Mark local join ready BEFORE the stale-generation check so a racing
+      // generation bump cannot tear down a successfully joined room via
+      // connection_failed. Explicit dispose/disconnect still cleans up.
       _localMediaReady = true;
+      // Cancel any leftover connect watchdog — must not dispose after success.
+      _roomConnectWatchdog?.cancel();
+      _roomConnectWatchdog = null;
+
+      await _abortConnectIfStale(
+        generation: generation,
+        room: activeRoom,
+        listener: activeListener,
+      );
+
       _logAudioPublicationCounts('local_join_complete');
       _refreshRemotePresence();
       _setStatus(
@@ -528,9 +688,11 @@ class CallLiveKitService extends ChangeNotifier {
             : 'Waiting for participant…',
       );
       _notify();
-      debugPrint('CALL CONNECT FUTURE COMPLETE roomHash=${room.hashCode}');
+      debugPrint('CALL CONNECT FUTURE COMPLETE roomHash=${activeRoom.hashCode}');
       CallTiming.mark(normalizedCallId, 'call_connect_future_complete');
     } catch (e, st) {
+      _roomConnectWatchdog?.cancel();
+      _roomConnectWatchdog = null;
       if (_localMediaReady) {
         debugPrint(
           'CallLiveKitService: ignoring error after local media ready: $e',
@@ -544,7 +706,11 @@ class CallLiveKitService extends ChangeNotifier {
       debugPrint(st.toString());
       _lastError = e;
       _setStatus('Error: $e');
-      await _cleanupRoomOnce(room: room, listener: listener);
+      await _cleanupRoomOnce(
+        reason: 'connection_failed',
+        room: room,
+        listener: listener,
+      );
       room = null;
       listener = null;
       rethrow;
@@ -552,7 +718,9 @@ class CallLiveKitService extends ChangeNotifier {
       if (generation == _connectGeneration) {
         _connecting = false;
       }
-      _notify();
+      if (!_disposed && !_cleanupStarted) {
+        _notify();
+      }
     }
   }
 
@@ -711,18 +879,95 @@ class CallLiveKitService extends ChangeNotifier {
   }
 
   Future<void> setMicrophoneEnabled(bool enabled) async {
+    if (_cleanupStarted || _disposed) return;
     final local = _room?.localParticipant;
     if (local == null) return;
+
+    final existingCount = local.audioTrackPublications.length;
+    if (existingCount > 1) {
+      debugPrint(
+        'CALL MIC ERROR localMicPublications=$existingCount — '
+        'refusing to publish another microphone track',
+      );
+    }
+
+    // Resolve the single existing mic publication — never LocalAudioTrack.create
+    // / publishTrack / setMicrophoneEnabled republish on unmute.
+    LocalTrackPublication? micPub = _micPublication;
+    if (micPub != null &&
+        !local.audioTrackPublications.any((p) => p.sid == micPub!.sid)) {
+      micPub = null;
+      _micPublication = null;
+    }
+    micPub ??= local.getTrackPublicationBySource(TrackSource.microphone);
+    if (micPub == null) {
+      for (final pub in local.audioTrackPublications) {
+        if (pub.source == TrackSource.microphone ||
+            pub.source == TrackSource.unknown ||
+            pub.kind == TrackType.AUDIO) {
+          micPub = pub;
+          break;
+        }
+      }
+    }
+
+    if (micPub != null) {
+      _micPublication = micPub;
+      if (enabled) {
+        await micPub.unmute(stopOnMute: false);
+      } else {
+        await micPub.mute(stopOnMute: false);
+      }
+      _micEnabled = enabled;
+      _logAudioPublicationCounts('mic_toggled_$enabled');
+      final after = local.audioTrackPublications.length;
+      if (after > 1) {
+        debugPrint(
+          'CALL MIC ERROR after mute/unmute localMicPublications=$after',
+        );
+      }
+      _notify();
+      return;
+    }
+
+    if (!enabled) {
+      _micEnabled = false;
+      _notify();
+      return;
+    }
+
+    // Initial enable path only when no publication exists yet.
+    if (existingCount > 0) {
+      debugPrint(
+        'CALL MIC ERROR publications=$existingCount but source lookup failed — '
+        'not publishing another track',
+      );
+      _notify();
+      return;
+    }
+
     await local.setMicrophoneEnabled(
-      enabled,
+      true,
       audioCaptureOptions: callAudioCaptureOptions,
     );
-    _micEnabled = enabled;
-    _logAudioPublicationCounts('mic_toggled_$enabled');
+    _micPublication =
+        local.getTrackPublicationBySource(TrackSource.microphone) ??
+        (local.audioTrackPublications.isNotEmpty
+            ? local.audioTrackPublications.first
+            : null);
+    _micEnabled = true;
+    _logAudioPublicationCounts('mic_toggled_true');
+    if (local.audioTrackPublications.length > 1) {
+      debugPrint(
+        'CALL MIC ERROR after initial toggle-enable '
+        'localMicPublications=${local.audioTrackPublications.length}',
+      );
+    }
     _notify();
   }
 
   Future<void> setCameraEnabled(bool enabled) async {
+    if (_cleanupStarted || _disposed) return;
     final local = _room?.localParticipant;
     if (local == null) return;
     try {
@@ -738,15 +983,27 @@ class CallLiveKitService extends ChangeNotifier {
 
   Future<void> setSpeakerOn(bool enabled) async {
     final room = _room;
-    if (room == null) return;
+    if (room == null || _cleanupStarted || _disposed) return;
     if (!lkPlatformIsMobile()) {
+      // Web/desktop: store UI preference only — do not claim an earpiece change.
       _speakerOn = enabled;
+      debugPrint(
+        'CALL SPEAKER ROUTE toggle skipped (non-mobile) — '
+        'no earpiece/loudspeaker hardware route; '
+        'UI preference speakerOn=$enabled',
+      );
       _notify();
       return;
     }
     try {
       await room.setSpeakerOn(enabled);
       _speakerOn = enabled;
+      debugPrint(
+        'CALL SPEAKER ROUTE toggle (mobile) '
+        'route=${enabled ? 'loudspeaker' : 'earpiece'} '
+        'roomHash=${room.hashCode}',
+      );
+      _logAudioPublicationCounts('speaker_toggled_$enabled');
     } catch (e) {
       debugPrint('CallLiveKitService: speaker toggle failed: $e');
     }
@@ -755,7 +1012,7 @@ class CallLiveKitService extends ChangeNotifier {
 
   Future<void> switchCamera() async {
     final room = _room;
-    if (room == null) return;
+    if (room == null || _cleanupStarted || _disposed) return;
     try {
       final inputs = await Hardware.instance.videoInputs();
       if (inputs.length < 2) {
@@ -778,28 +1035,47 @@ class CallLiveKitService extends ChangeNotifier {
     }
   }
 
-  Future<void> disconnect() async {
-    if (_cleanupStarted) return;
+  /// End media for this call. Safe with [dispose] — cleanup runs once.
+  Future<void> disconnect({required String reason}) async {
+    if (_cleanupStarted) {
+      debugPrint('CALL disconnect skipped — cleanup already started (reason=$reason)');
+      return;
+    }
+    _roomConnectWatchdog?.cancel();
+    _roomConnectWatchdog = null;
     _connectGeneration += 1;
     _connecting = false;
-    await _cleanupRoomOnce();
+    await _cleanupRoomOnce(reason: reason);
     if (!_disposed) {
-      _setStatus('Disconnected');
+      _status = 'Disconnected';
+      // _cleanupStarted is true — _notify no-ops; status is for any late readers.
     }
-    _notify();
   }
 
   @override
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _roomConnectWatchdog?.cancel();
+    _roomConnectWatchdog = null;
     _connectGeneration += 1;
     _connecting = false;
-    final room = _room;
-    final listener = _listener;
-    _room = null;
-    _listener = null;
-    unawaited(_cleanupRoomOnce(room: room, listener: listener));
+    // Room teardown at most once (may already have run via disconnect()).
+    if (!_cleanupStarted) {
+      final room = _room;
+      final listener = _listener;
+      unawaited(
+        _cleanupRoomOnce(
+          reason: 'widget_disposed',
+          room: room,
+          listener: listener,
+        ),
+      );
+    } else {
+      _room = null;
+      _listener = null;
+      _micPublication = null;
+    }
     super.dispose();
   }
 }

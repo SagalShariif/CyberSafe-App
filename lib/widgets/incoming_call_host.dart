@@ -13,6 +13,10 @@ import '../services/call_timing.dart';
 ///
 /// Owns one Firestore stream per signed-in user. Presents at most one
 /// incoming overlay via state (never queues `await Navigator.push`).
+///
+/// Does **not** navigate to ActiveCallPage — the Accept button on
+/// [IncomingCallPage] owns that push. While Accept is in flight, this host
+/// must not clear the overlay just because the call left the ringing query.
 class IncomingCallHost extends StatefulWidget {
   final Widget child;
   final GlobalKey<NavigatorState> navigatorKey;
@@ -36,6 +40,9 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
 
   /// Currently displayed ringing call — at most one.
   String? _displayedIncomingCallId;
+
+  /// Call id whose Accept is in progress — block auto-dismiss for this id.
+  String? _acceptInProgressCallId;
 
   /// Stale docs we already tried to close (avoid update spam).
   final Set<String> _staleCleanupAttempted = {};
@@ -69,6 +76,7 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
         CallService.resetIncomingStream(_uid!);
       }
       _uid = null;
+      _acceptInProgressCallId = null;
       if (_displayedIncomingCallId != null && mounted) {
         setState(() => _displayedIncomingCallId = null);
       } else {
@@ -88,6 +96,7 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
     }
     _uid = uid;
     _displayedIncomingCallId = null;
+    _acceptInProgressCallId = null;
     _staleCleanupAttempted.clear();
     // Single subscription — never recreated from build().
     _incomingSub = CallService.incomingRingingStream(uid).listen(
@@ -105,6 +114,21 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
       return false;
     }
     return DateTime.now().difference(created) > _staleAfter;
+  }
+
+  void _onAcceptingChanged(String callId, bool accepting) {
+    if (accepting) {
+      _acceptInProgressCallId = callId;
+      debugPrint(
+        'IncomingCallHost: accept in progress callId=$callId '
+        '(suppress left_ringing_query auto-dismiss)',
+      );
+    } else if (_acceptInProgressCallId == callId) {
+      _acceptInProgressCallId = null;
+      debugPrint(
+        'IncomingCallHost: accept progress cleared callId=$callId',
+      );
+    }
   }
 
   void _onIncomingSnap(QuerySnapshot<Map<String, dynamic>> snap) {
@@ -151,7 +175,8 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
         'callId=${call.id} createdAt=${call.createdAt}',
       );
       unawaited(CallService.markRingingCallMissed(callId: call.id, userId: uid));
-      if (_displayedIncomingCallId == call.id) {
+      if (_displayedIncomingCallId == call.id &&
+          _acceptInProgressCallId != call.id) {
         _clearDisplayed('stale');
       }
     }
@@ -177,8 +202,17 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
     if (fresh.isEmpty) {
       if (_displayedIncomingCallId != null) {
         // Displayed call left the ringing query (accepted/declined/ended).
-        final stillThere = snap.docs.any((d) => d.id == _displayedIncomingCallId);
+        final stillThere =
+            snap.docs.any((d) => d.id == _displayedIncomingCallId);
         if (!stillThere) {
+          // Accept owns the handoff — do not dispose IncomingCallPage mid-accept.
+          if (_acceptInProgressCallId == _displayedIncomingCallId) {
+            debugPrint(
+              'IncomingCallHost: ignoring left_ringing_query for '
+              'callId=$_displayedIncomingCallId — accept in progress',
+            );
+            return;
+          }
           _clearDisplayed('left_ringing_query');
         }
       }
@@ -219,6 +253,13 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
     final id = _displayedIncomingCallId;
     if (id == null) return;
     debugPrint('IncomingCallHost: clear displayed callId=$id reason=$reason');
+    if (_acceptInProgressCallId == id && reason != 'page_closed') {
+      // Safety: never auto-clear during accept except explicit Accept close.
+      debugPrint(
+        'IncomingCallHost: blocked clear reason=$reason — accept in progress',
+      );
+      return;
+    }
     if (mounted) {
       setState(() => _displayedIncomingCallId = null);
     } else {
@@ -227,6 +268,9 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
   }
 
   void _onIncomingClosed(String callId) {
+    if (_acceptInProgressCallId == callId) {
+      _acceptInProgressCallId = null;
+    }
     if (_displayedIncomingCallId == callId) {
       _clearDisplayed('page_closed');
     }
@@ -246,6 +290,7 @@ class _IncomingCallHostState extends State<IncomingCallHost> {
               callId: _displayedIncomingCallId!,
               navigatorKey: widget.navigatorKey,
               onClosed: () => _onIncomingClosed(_displayedIncomingCallId!),
+              onAcceptingChanged: _onAcceptingChanged,
             ),
           ),
       ],
