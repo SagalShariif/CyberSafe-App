@@ -69,6 +69,9 @@ class CallLiveKitService extends ChangeNotifier {
   bool _cameraEnabled = false;
   bool _speakerOn = false;
   bool _remoteParticipantConnected = false;
+  /// True once a remote peer has joined this Room — used so a later disconnect
+  /// is not mislabeled as "Waiting for participant…".
+  bool _everHadRemoteParticipant = false;
   String? _remoteDisplayName;
 
   bool get isConnecting => _connecting;
@@ -332,6 +335,7 @@ class CallLiveKitService extends ChangeNotifier {
     _micEnabled = false;
     _cameraEnabled = false;
     _remoteParticipantConnected = false;
+    _everHadRemoteParticipant = false;
     _remoteDisplayName = null;
 
     debugPrint(
@@ -642,7 +646,8 @@ class CallLiveKitService extends ChangeNotifier {
           _speakerOn = preferSpeaker;
           debugPrint(
             'CALL SPEAKER ROUTE set (mobile) '
-            'route=${preferSpeaker ? 'loudspeaker' : 'earpiece'} '
+            'requested=${preferSpeaker ? 'loudspeaker' : 'earpiece'} '
+            'appliedPreferSpeaker=${Hardware.instance.speakerOn} '
             'androidAudioSession=communication '
             'roomHash=${activeRoom.hashCode}',
           );
@@ -777,12 +782,11 @@ class CallLiveKitService extends ChangeNotifier {
       ..on<ParticipantDisconnectedEvent>((event) {
         if (_disposed || _cleanupStarted) return;
         _refreshRemotePresence();
-        if (_localMediaReady && isConnected) {
-          _setStatus(
-            _remoteParticipantConnected
-                ? 'Connected'
-                : 'Waiting for participant…',
-          );
+        // Remote left after joining → not "waiting"; Firestore End sync owns close.
+        if (_everHadRemoteParticipant) {
+          _setStatus('Call ended');
+        } else if (_localMediaReady && isConnected) {
+          _setStatus('Waiting for participant…');
         } else {
           _setStatus('Friend left the call');
         }
@@ -829,12 +833,19 @@ class CallLiveKitService extends ChangeNotifier {
     _syncLocalMediaFlags();
     _refreshRemotePresence();
     if (_localMediaReady && isConnected) {
-      final next = _remoteParticipantConnected
-          ? 'Connected'
-          : 'Waiting for participant…';
+      final String next;
+      if (_remoteParticipantConnected) {
+        next = 'Connected';
+      } else if (_everHadRemoteParticipant) {
+        // Peer was here and left — do not flip back to waiting.
+        next = 'Call ended';
+      } else {
+        next = 'Waiting for participant…';
+      }
       if (_status != next &&
           !_status.startsWith('Error:') &&
-          !_status.startsWith('Disconnected')) {
+          !_status.startsWith('Disconnected') &&
+          _status != 'Call ended') {
         _status = next;
       }
     }
@@ -869,6 +880,9 @@ class CallLiveKitService extends ChangeNotifier {
     }
     final remotes = room.remoteParticipants.values.toList();
     _remoteParticipantConnected = remotes.isNotEmpty;
+    if (_remoteParticipantConnected) {
+      _everHadRemoteParticipant = true;
+    }
     if (remotes.isEmpty) {
       _remoteDisplayName = null;
       return;
@@ -998,9 +1012,11 @@ class CallLiveKitService extends ChangeNotifier {
     try {
       await room.setSpeakerOn(enabled);
       _speakerOn = enabled;
+      final applied = Hardware.instance.speakerOn;
       debugPrint(
         'CALL SPEAKER ROUTE toggle (mobile) '
-        'route=${enabled ? 'loudspeaker' : 'earpiece'} '
+        'requested=${enabled ? 'loudspeaker' : 'earpiece'} '
+        'appliedPreferSpeaker=$applied '
         'roomHash=${room.hashCode}',
       );
       _logAudioPublicationCounts('speaker_toggled_$enabled');

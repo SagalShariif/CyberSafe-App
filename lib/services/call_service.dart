@@ -267,13 +267,18 @@ class CallService {
   }
 
   /// Either participant ends an accepted (or still-open) call.
+  ///
+  /// Uses a single read + direct update (same pattern as [acceptCall]) so both
+  /// peers observe `ended` promptly without transaction latency.
   static Future<void> endCall({
     required String callId,
     required String userId,
   }) async {
+    const endTimeout = Duration(seconds: 20);
     final ref = callRef(callId);
-    await FirebaseFirestore.instance.runTransaction((tx) async {
-      final snap = await tx.get(ref);
+    debugPrint('CALL STATUS UPDATE START callId=$callId userId=$userId');
+    try {
+      final snap = await ref.get().timeout(endTimeout);
       if (!snap.exists) {
         throw StateError('Call not found.');
       }
@@ -282,26 +287,45 @@ class CallService {
         throw StateError('You are not a participant in this call.');
       }
       if (call.isTerminal) {
+        debugPrint(
+          'CALL STATUS UPDATE COMPLETE callId=$callId alreadyTerminal=true '
+          'status=${call.status}',
+        );
         return;
       }
       if (call.isRinging && call.callerId == userId) {
-        tx.update(ref, {
-          'status': CallModel.statusEnded,
-          'endedAt': FieldValue.serverTimestamp(),
-          'endedBy': userId,
-        });
+        await ref
+            .update({
+              'status': CallModel.statusEnded,
+              'endedAt': FieldValue.serverTimestamp(),
+              'endedBy': userId,
+            })
+            .timeout(endTimeout);
+        debugPrint(
+          'CALL STATUS UPDATE COMPLETE callId=$callId status=ended '
+          '(cancel ringing) endedBy=$userId',
+        );
         return;
       }
       if (call.isAccepted) {
-        tx.update(ref, {
-          'status': CallModel.statusEnded,
-          'endedAt': FieldValue.serverTimestamp(),
-          'endedBy': userId,
-        });
+        await ref
+            .update({
+              'status': CallModel.statusEnded,
+              'endedAt': FieldValue.serverTimestamp(),
+              'endedBy': userId,
+            })
+            .timeout(endTimeout);
+        debugPrint(
+          'CALL STATUS UPDATE COMPLETE callId=$callId status=ended '
+          'endedBy=$userId',
+        );
         return;
       }
       throw StateError('This call cannot be ended in its current state.');
-    });
+    } catch (e, st) {
+      debugPrint('CALL STATUS UPDATE ERROR callId=$callId: $e\n$st');
+      rethrow;
+    }
   }
 
   static Future<void> _assertNoActiveCallBetween(

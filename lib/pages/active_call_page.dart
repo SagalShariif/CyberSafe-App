@@ -31,9 +31,12 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   CallLiveKitService? _media;
   bool _busy = false;
   bool _leaving = false;
+  bool _endingCall = false;
+  bool _remoteEndHandled = false;
   bool _mediaStarted = false;
   bool _mediaConnecting = false;
   bool _cleanupStarted = false;
+  bool _showCallEnded = false;
   String? _mediaError;
   Duration _elapsed = Duration.zero;
 
@@ -82,6 +85,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       await media.disconnect(reason: reason);
     } catch (_) {}
     media.dispose();
+    debugPrint('CALL CLEANUP COMPLETE reason=$reason callId=${widget.callId}');
     CallTiming.clear(widget.callId);
   }
 
@@ -92,7 +96,9 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
 
   void _onCallSnap(DocumentSnapshot<Map<String, dynamic>> snap) {
     if (!snap.exists) {
-      unawaited(_teardownAndPop(reason: 'call_status_ended'));
+      unawaited(
+        _handleRemoteCallEnded(reason: 'call_status_ended'),
+      );
       return;
     }
     final call = CallModel.fromFirestore(snap);
@@ -104,13 +110,36 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
       final reason = call.status == CallModel.statusDeclined
           ? 'remote_declined'
           : 'call_status_ended';
-      unawaited(_teardownAndPop(reason: reason));
+      unawaited(_handleRemoteCallEnded(reason: reason));
       return;
     }
 
     if (call.isAccepted) {
       unawaited(_ensureMedia(call));
     }
+  }
+
+  /// Peer (or self via stream) observed terminal status — show Call ended, then leave.
+  Future<void> _handleRemoteCallEnded({required String reason}) async {
+    if (_remoteEndHandled || _leaving || _cleanupStarted) return;
+    // Local End Call already owns teardown — stream echo must not navigate twice.
+    if (_endingCall) {
+      debugPrint(
+        'REMOTE CALL STATUS ENDED RECEIVED (ignored — local end in progress) '
+        'callId=${widget.callId} reason=$reason',
+      );
+      return;
+    }
+    _remoteEndHandled = true;
+    debugPrint(
+      'REMOTE CALL STATUS ENDED RECEIVED callId=${widget.callId} reason=$reason',
+    );
+    if (mounted) {
+      setState(() => _showCallEnded = true);
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    debugPrint('ACTIVE CALL AUTO CLOSE callId=${widget.callId} reason=$reason');
+    await _teardownAndPop(reason: reason);
   }
 
   Future<void> _ensureMedia(CallModel call) async {
@@ -260,22 +289,36 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
   Future<void> _teardownAndPop({required String reason}) async {
     if (_leaving) return;
     _leaving = true;
+    _ticker?.cancel();
+    _ticker = null;
+    await _sub?.cancel();
+    _sub = null;
     await _cleanupMediaOnce(reason: reason);
     if (!mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
   }
 
   Future<void> _end() async {
-    if (_busy || _leaving) return;
+    if (_endingCall || _busy || _leaving || _cleanupStarted) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
     if (uid == null) return;
-    setState(() => _busy = true);
+
+    _endingCall = true;
+    debugPrint('CALL END BUTTON TAPPED callId=${widget.callId}');
+    setState(() {
+      _busy = true;
+      _showCallEnded = true;
+    });
+
     try {
+      debugPrint('CALL STATUS UPDATE START callId=${widget.callId}');
       await CallService.endCall(callId: widget.callId, userId: uid);
-      // Own the media teardown immediately — do not wait for a second
-      // stream-driven dispose that could race with the remote peer.
+      debugPrint('CALL STATUS UPDATE COMPLETE callId=${widget.callId}');
+      // Brief "Call ended" before leave — stream terminal must not double-pop.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       await _teardownAndPop(reason: 'user_ended_call');
     } catch (e) {
+      _endingCall = false;
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -287,7 +330,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
             ),
           ),
         );
-        setState(() => _busy = false);
+        setState(() {
+          _busy = false;
+          _showCallEnded = false;
+        });
       }
     }
   }
@@ -527,16 +573,30 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
 
   Widget _statusLine(CallLiveKitService? media) {
     String text;
+    final call = _call;
+    final callAccepted = call?.isAccepted == true;
+    final callTerminal = call?.isTerminal == true;
     final locallyUp =
         media != null && (media.isConnected || media.isLocalMediaReady);
-    if (locallyUp && media.hasRemoteParticipant) {
+
+    if (_showCallEnded ||
+        _endingCall ||
+        _leaving ||
+        _remoteEndHandled ||
+        callTerminal) {
+      text = 'Call ended';
+    } else if (locallyUp && media.hasRemoteParticipant) {
       text = 'Connected';
-    } else if (locallyUp) {
+    } else if (locallyUp &&
+        callAccepted &&
+        !media.hasRemoteParticipant &&
+        media.status != 'Call ended') {
+      // Only while accepted and peer has not joined yet.
       text = 'Waiting for participant…';
-    } else if (_mediaConnecting) {
+    } else if (_mediaConnecting || media == null) {
       text = 'Connecting…';
-    } else if (media == null) {
-      text = 'Connecting…';
+    } else if (media.status == 'Call ended') {
+      text = 'Call ended';
     } else {
       text = media.status;
     }
@@ -558,7 +618,8 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
         media != null && (media.isConnected || media.isLocalMediaReady);
     final muted = media != null && !media.isMicrophoneEnabled;
     final camOn = media?.isCameraEnabled == true;
-    final speakerOn = media?.isSpeakerOn ?? true;
+    // Voice defaults to earpiece (false); video defaults to speaker (true).
+    final speakerOn = media?.isSpeakerOn ?? isVideo;
 
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
