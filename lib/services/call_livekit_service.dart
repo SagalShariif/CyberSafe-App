@@ -9,6 +9,13 @@ import 'package:livekit_client/livekit_client.dart' hide TimeoutException;
 import '../config/call_backend_config.dart';
 import 'call_timing.dart';
 
+/// Stage B: which remote call audio the local listener is playing.
+enum CallRemoteAudioMode { raw, moderated }
+
+/// Prefix for per-speaker moderated tracks published by [call_asr_agent].
+/// Track name format: `call_mod_<speakerUid>`.
+const String kCallModTrackPrefix = 'call_mod_';
+
 /// Temporary LiveKit credentials from FastAPI `POST /calls/token`.
 class CallLiveKitTokenResult {
   final String serverUrl;
@@ -74,6 +81,18 @@ class CallLiveKitService extends ChangeNotifier {
   bool _everHadRemoteParticipant = false;
   String? _remoteDisplayName;
 
+  /// Local Firebase UID (LiveKit identity) for this call peer.
+  String? _localUid;
+
+  /// Current remote playback path: raw peer mic or `call_mod_<remoteUid>`.
+  CallRemoteAudioMode _remoteAudioMode = CallRemoteAudioMode.raw;
+
+  /// Speaker UID of the active remote moderated track (if any).
+  String? _activeRemoteModSpeakerUid;
+
+  /// Coalesce rapid track events into one routing pass.
+  int _audioRouteGeneration = 0;
+
   bool get isConnecting => _connecting;
   bool get isConnected =>
       _room != null &&
@@ -86,6 +105,31 @@ class CallLiveKitService extends ChangeNotifier {
   bool get isSpeakerOn => _speakerOn;
   bool get hasRemoteParticipant => _remoteParticipantConnected;
   String? get remoteDisplayName => _remoteDisplayName;
+  CallRemoteAudioMode get remoteAudioMode => _remoteAudioMode;
+
+  /// Parse `call_mod_<speakerUid>` → speaker UID, or null if not a mod track.
+  static String? speakerUidFromCallModTrackName(String? name) {
+    final n = (name ?? '').trim();
+    if (!n.startsWith(kCallModTrackPrefix)) return null;
+    final uid = n.substring(kCallModTrackPrefix.length).trim();
+    return uid.isEmpty ? null : uid;
+  }
+
+  static bool isCallModTrackName(String? name) =>
+      speakerUidFromCallModTrackName(name) != null;
+
+  static bool isCallAsrAgentParticipant(RemoteParticipant participant) {
+    final id = participant.identity;
+    if (id.startsWith('cybersafe-call-asr') ||
+        id.startsWith('cybersafe-asr-agent')) {
+      return true;
+    }
+    final role = (participant.attributes['role'] ?? '').toLowerCase();
+    return role == 'call_asr_agent' || role == 'asr_agent';
+  }
+
+  static bool isCallPeerParticipant(RemoteParticipant participant) =>
+      !isCallAsrAgentParticipant(participant);
 
   VideoTrack? get localVideoTrack {
     final pubs = _room?.localParticipant?.videoTrackPublications;
@@ -102,6 +146,7 @@ class CallLiveKitService extends ChangeNotifier {
     final room = _room;
     if (room == null) return null;
     for (final participant in room.remoteParticipants.values) {
+      if (!isCallPeerParticipant(participant)) continue;
       for (final pub in participant.videoTrackPublications) {
         final track = pub.track;
         if (track is VideoTrack && pub.subscribed && !pub.muted) {
@@ -115,11 +160,41 @@ class CallLiveKitService extends ChangeNotifier {
     return null;
   }
 
+  /// Active remote call audio for UI/debug: moderated preferred over raw.
   AudioTrack? get remoteAudioTrack {
     final room = _room;
     if (room == null) return null;
+    final localUid = _localUid ?? '';
+    final preferredModSpeaker = _activeRemoteModSpeakerUid;
+
+    if (_remoteAudioMode == CallRemoteAudioMode.moderated &&
+        preferredModSpeaker != null) {
+      for (final participant in room.remoteParticipants.values) {
+        for (final pub in participant.audioTrackPublications) {
+          final speaker = speakerUidFromCallModTrackName(pub.name);
+          if (speaker == preferredModSpeaker &&
+              pub.subscribed &&
+              pub.track is AudioTrack) {
+            return pub.track as AudioTrack;
+          }
+        }
+      }
+    }
+
+    for (final participant in room.remoteParticipants.values) {
+      if (!isCallPeerParticipant(participant)) continue;
+      for (final pub in participant.audioTrackPublications) {
+        if (isCallModTrackName(pub.name)) continue;
+        final track = pub.track;
+        if (track is AudioTrack && pub.subscribed) return track;
+      }
+    }
+
+    // Last resort: any non-self moderated track.
     for (final participant in room.remoteParticipants.values) {
       for (final pub in participant.audioTrackPublications) {
+        final speaker = speakerUidFromCallModTrackName(pub.name);
+        if (speaker == null || speaker == localUid) continue;
         final track = pub.track;
         if (track is AudioTrack && pub.subscribed) return track;
       }
@@ -325,6 +400,7 @@ class CallLiveKitService extends ChangeNotifier {
     _cleanupStarted = true;
     _localMediaReady = false;
     _connecting = false;
+    _audioRouteGeneration += 1;
 
     final targetRoom = room ?? _room;
     final targetListener = listener ?? _listener;
@@ -337,6 +413,9 @@ class CallLiveKitService extends ChangeNotifier {
     _remoteParticipantConnected = false;
     _everHadRemoteParticipant = false;
     _remoteDisplayName = null;
+    _localUid = null;
+    _remoteAudioMode = CallRemoteAudioMode.raw;
+    _activeRemoteModSpeakerUid = null;
 
     debugPrint(
       'CALL CLEANUP START reason=$reason '
@@ -443,6 +522,9 @@ class CallLiveKitService extends ChangeNotifier {
     final normalizedCallId = normalizeCallDocumentId(callId);
     final normalizedRoomName = roomNameForCallId(normalizedCallId);
     _activeCallId = normalizedCallId;
+    _localUid = participantIdentity.trim();
+    _remoteAudioMode = CallRemoteAudioMode.raw;
+    _activeRemoteModSpeakerUid = null;
 
     debugPrint('CALL CONNECT START callId=$normalizedCallId');
     CallTiming.mark(normalizedCallId, 'call_connect_start');
@@ -687,6 +769,7 @@ class CallLiveKitService extends ChangeNotifier {
 
       _logAudioPublicationCounts('local_join_complete');
       _refreshRemotePresence();
+      _scheduleCallAudioRouting('local_join_complete');
       _setStatus(
         _remoteParticipantConnected
             ? 'Connected'
@@ -743,14 +826,172 @@ class CallLiveKitService extends ChangeNotifier {
         }
       }
     }
+    // Playback intent from Stage B router (not publisher-mute flags).
+    final remoteRawAudioActive =
+        _remoteAudioMode == CallRemoteAudioMode.raw ? 1 : 0;
+    final remoteModeratedAudioActive =
+        _remoteAudioMode == CallRemoteAudioMode.moderated ? 1 : 0;
     debugPrint(
       'CALL AUDIO COUNTS reason=$reason '
       'roomHash=${room?.hashCode} '
       'localMicPublications=$localMicPubs '
+      'remoteRawAudioActive=$remoteRawAudioActive '
+      'remoteModeratedAudioActive=$remoteModeratedAudioActive '
+      'remoteAudioMode=${_remoteAudioMode.name} '
       'remoteAudioPublications=$remoteAudioPubs '
       'remoteAudioSubscribed=$remoteAudioSubscribed '
       'remoteParticipants=${room?.remoteParticipants.length ?? 0}',
     );
+  }
+
+  void _scheduleCallAudioRouting(String reason) {
+    if (_disposed || _cleanupStarted) return;
+    final generation = ++_audioRouteGeneration;
+    unawaited(() async {
+      // Coalesce bursts of TrackSubscribed / room events.
+      await Future<void>.delayed(Duration.zero);
+      if (_disposed ||
+          _cleanupStarted ||
+          generation != _audioRouteGeneration) {
+        return;
+      }
+      await _applyCallAudioRouting(reason: reason);
+    }());
+  }
+
+  /// Stage B: play only the OTHER peer's `call_mod_<uid>`; never own mod track;
+  /// mute raw remote mic once moderated is available; fallback to raw if lost.
+  Future<void> _applyCallAudioRouting({required String reason}) async {
+    if (_disposed || _cleanupStarted) return;
+    final room = _room;
+    if (room == null) return;
+
+    final localUid = (_localUid ?? '').trim();
+    final peerIdentities = <String>{
+      for (final p in room.remoteParticipants.values)
+        if (isCallPeerParticipant(p)) p.identity,
+    };
+
+    RemoteTrackPublication? remoteModPub;
+    String? remoteModSpeaker;
+
+    // Pass 1: classify moderated tracks; always silence own delayed voice.
+    for (final participant in room.remoteParticipants.values) {
+      for (final publication in participant.audioTrackPublications) {
+        if (publication.kind != TrackType.AUDIO) continue;
+        final speaker = speakerUidFromCallModTrackName(publication.name);
+        if (speaker == null) continue;
+
+        if (localUid.isNotEmpty && speaker == localUid) {
+          try {
+            await publication.disable();
+          } catch (_) {}
+          debugPrint('CALL OWN MOD TRACK IGNORED speaker=$speaker');
+          continue;
+        }
+
+        // Prefer a moderated track that matches a known remote peer UID.
+        final matchesPeer =
+            peerIdentities.isEmpty || peerIdentities.contains(speaker);
+        if (!matchesPeer) continue;
+        if (!publication.subscribed) continue;
+
+        if (remoteModPub == null) {
+          remoteModPub = publication;
+          remoteModSpeaker = speaker;
+        }
+      }
+    }
+
+    if (remoteModPub != null && remoteModSpeaker != null) {
+      final prev = _remoteAudioMode;
+      final prevSpeaker = _activeRemoteModSpeakerUid;
+      if (prev != CallRemoteAudioMode.moderated ||
+          prevSpeaker != remoteModSpeaker) {
+        debugPrint('CALL MOD TRACK FOUND speaker=$remoteModSpeaker');
+      }
+      try {
+        await remoteModPub.enable();
+      } catch (e) {
+        debugPrint('CALL AUDIO enable moderated failed: $e');
+      }
+
+      for (final participant in room.remoteParticipants.values) {
+        for (final publication in participant.audioTrackPublications) {
+          if (publication.kind != TrackType.AUDIO) continue;
+          if (publication.sid == remoteModPub.sid) continue;
+          try {
+            await publication.disable();
+          } catch (_) {}
+        }
+      }
+
+      if (prev != CallRemoteAudioMode.moderated) {
+        debugPrint(
+          'CALL AUDIO SWITCH raw->moderated speaker=$remoteModSpeaker',
+        );
+      }
+      _remoteAudioMode = CallRemoteAudioMode.moderated;
+      _activeRemoteModSpeakerUid = remoteModSpeaker;
+      _logAudioPublicationCounts('route_moderated_$reason');
+      return;
+    }
+
+    // No remote moderated track — keep/allow raw peer mic (start or fallback).
+    final wasModerated = _remoteAudioMode == CallRemoteAudioMode.moderated;
+    final lostSpeaker = _activeRemoteModSpeakerUid;
+    if (wasModerated) {
+      debugPrint('CALL MOD TRACK LOST speaker=${lostSpeaker ?? '?'}');
+      debugPrint(
+        'CALL AUDIO FALLBACK moderated->raw speaker=${lostSpeaker ?? '?'}',
+      );
+    }
+
+    for (final participant in room.remoteParticipants.values) {
+      for (final publication in participant.audioTrackPublications) {
+        if (publication.kind != TrackType.AUDIO) continue;
+        final speaker = speakerUidFromCallModTrackName(publication.name);
+        if (speaker != null) {
+          // Own / unmatched mod tracks stay silenced.
+          try {
+            await publication.disable();
+          } catch (_) {}
+          if (localUid.isNotEmpty && speaker == localUid) {
+            debugPrint('CALL OWN MOD TRACK IGNORED speaker=$speaker');
+          }
+          continue;
+        }
+        if (isCallAsrAgentParticipant(participant)) {
+          try {
+            await publication.disable();
+          } catch (_) {}
+          continue;
+        }
+        if (!isCallPeerParticipant(participant)) {
+          try {
+            await publication.disable();
+          } catch (_) {}
+          continue;
+        }
+        try {
+          await publication.enable();
+          if (wasModerated ||
+              _remoteAudioMode != CallRemoteAudioMode.raw ||
+              reason == 'track_subscribed' ||
+              reason == 'participant_connected') {
+            debugPrint(
+              'CALL AUDIO ROUTE raw speaker=${participant.identity}',
+            );
+          }
+        } catch (e) {
+          debugPrint('CALL AUDIO enable raw failed: $e');
+        }
+      }
+    }
+
+    _remoteAudioMode = CallRemoteAudioMode.raw;
+    _activeRemoteModSpeakerUid = null;
+    _logAudioPublicationCounts('route_raw_$reason');
   }
 
   void _attachListeners(Room room, EventsListener<RoomEvent> listener) {
@@ -771,20 +1012,33 @@ class CallLiveKitService extends ChangeNotifier {
         if (_disposed || _cleanupStarted) return;
         _refreshRemotePresence();
         _logAudioPublicationCounts('participant_connected');
+        _scheduleCallAudioRouting('participant_connected');
         final callId = _activeCallId;
-        if (callId != null) {
+        // Timing/status only for real call peers — not the call ASR agent.
+        if (isCallPeerParticipant(event.participant) && callId != null) {
           CallTiming.mark(callId, 'remote_participant_connected');
         }
         if (_localMediaReady || isConnected) {
-          _setStatus('Connected');
+          if (_remoteParticipantConnected) {
+            _setStatus('Connected');
+          }
         }
       })
       ..on<ParticipantDisconnectedEvent>((event) {
         if (_disposed || _cleanupStarted) return;
         _refreshRemotePresence();
+        _scheduleCallAudioRouting('participant_disconnected');
+        // Agent leave must not end the call UI; only real peers matter.
+        if (!isCallPeerParticipant(event.participant) &&
+            !_everHadRemoteParticipant) {
+          _notify();
+          return;
+        }
         // Remote left after joining → not "waiting"; Firestore End sync owns close.
-        if (_everHadRemoteParticipant) {
+        if (_everHadRemoteParticipant && !_remoteParticipantConnected) {
           _setStatus('Call ended');
+        } else if (_remoteParticipantConnected) {
+          _setStatus('Connected');
         } else if (_localMediaReady && isConnected) {
           _setStatus('Waiting for participant…');
         } else {
@@ -797,8 +1051,11 @@ class CallLiveKitService extends ChangeNotifier {
         _refreshRemotePresence();
         if (event.track is AudioTrack) {
           _logAudioPublicationCounts('remote_audio_track_subscribed');
+          _scheduleCallAudioRouting('track_subscribed');
           final callId = _activeCallId;
-          if (callId != null) {
+          if (callId != null &&
+              isCallPeerParticipant(event.participant) &&
+              !isCallModTrackName(event.publication.name)) {
             CallTiming.mark(callId, 'remote_audio_track_subscribed');
           }
         }
@@ -806,6 +1063,23 @@ class CallLiveKitService extends ChangeNotifier {
       })
       ..on<TrackUnsubscribedEvent>((event) {
         if (_disposed || _cleanupStarted) return;
+        if (event.track is AudioTrack) {
+          _scheduleCallAudioRouting('track_unsubscribed');
+        }
+        _notify();
+      })
+      ..on<TrackPublishedEvent>((event) {
+        if (_disposed || _cleanupStarted) return;
+        if (event.publication.kind == TrackType.AUDIO) {
+          _scheduleCallAudioRouting('track_published');
+        }
+        _notify();
+      })
+      ..on<TrackUnpublishedEvent>((event) {
+        if (_disposed || _cleanupStarted) return;
+        if (event.publication.kind == TrackType.AUDIO) {
+          _scheduleCallAudioRouting('track_unpublished');
+        }
         _notify();
       })
       ..on<TrackMutedEvent>((event) {
@@ -878,7 +1152,10 @@ class CallLiveKitService extends ChangeNotifier {
       _remoteDisplayName = null;
       return;
     }
-    final remotes = room.remoteParticipants.values.toList();
+    // Ignore call ASR agent — only real call peers drive presence/UI.
+    final remotes = room.remoteParticipants.values
+        .where(isCallPeerParticipant)
+        .toList();
     _remoteParticipantConnected = remotes.isNotEmpty;
     if (_remoteParticipantConnected) {
       _everHadRemoteParticipant = true;

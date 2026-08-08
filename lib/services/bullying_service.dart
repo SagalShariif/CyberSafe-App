@@ -6,30 +6,67 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 class BullyingService {
-  /// Flip to true when testing on a physical phone (uses [lanBaseUrl]).
-  static const bool useLanForMobile = false;
+  /// Public Live / text-AI FastAPI base URL only.
+  ///
+  /// Intentionally separate from private-call CallBackendConfig so call
+  /// routing is not merged into public Live.
+  ///
+  /// Override at build time if needed:
+  /// `--dart-define=PUBLIC_USE_PHYSICAL_ANDROID=false` (emulator)
+  static const bool usePhysicalAndroidDevice = bool.fromEnvironment(
+    'PUBLIC_USE_PHYSICAL_ANDROID',
+    defaultValue: true,
+  );
 
-  /// PC LAN IP for physical-device testing. Update if your IP changes.
-  static const String lanBaseUrl = 'http://10.201.27.222:8000';
+  /// Laptop IPv4 on the phone hotspot. Update if the hotspot IP changes.
+  static const String physicalAndroidBaseUrl = 'http://10.215.68.222:8000';
 
-  /// Platform-aware FastAPI base URL:
-  /// - Flutter Web (this PC): http://127.0.0.1:8000
-  /// - Android emulator: http://10.0.2.2:8000
-  /// - Physical phone: [lanBaseUrl] when [useLanForMobile] is true
-  /// - Other non-web (desktop): http://127.0.0.1:8000
+  /// Alias kept for older call sites / comments.
+  static const String lanBaseUrl = physicalAndroidBaseUrl;
+
+  static const String webBaseUrl = 'http://127.0.0.1:8000';
+  static const String androidEmulatorBaseUrl = 'http://10.0.2.2:8000';
+  static const String desktopBaseUrl = 'http://127.0.0.1:8000';
+
+  static bool _loggedPublicBackendTarget = false;
+
+  /// - Flutter Web: 127.0.0.1
+  /// - Physical Android ([usePhysicalAndroidDevice]): laptop hotspot IP
+  /// - Android emulator: 10.0.2.2
+  /// - Other non-web: 127.0.0.1
   ///
   /// Do not use http://0.0.0.0:8000 (not a valid client URL).
   static String get baseUrl {
-    if (kIsWeb) {
-      return 'http://127.0.0.1:8000';
+    final url = _resolveBaseUrl();
+    if (!_loggedPublicBackendTarget) {
+      _loggedPublicBackendTarget = true;
+      debugPrint('Public backend platform=$platformLabel');
+      debugPrint('Public backend baseUrl=$url');
     }
-    if (useLanForMobile) {
-      return lanBaseUrl;
+    return url;
+  }
+
+  static String get platformLabel {
+    if (kIsWeb) return 'web';
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      return usePhysicalAndroidDevice
+          ? 'android-physical'
+          : 'android-emulator';
+    }
+    return defaultTargetPlatform.name;
+  }
+
+  static String _resolveBaseUrl() {
+    if (kIsWeb) {
+      return webBaseUrl;
     }
     if (defaultTargetPlatform == TargetPlatform.android) {
-      return 'http://10.0.2.2:8000';
+      if (usePhysicalAndroidDevice) {
+        return physicalAndroidBaseUrl;
+      }
+      return androidEmulatorBaseUrl;
     }
-    return 'http://127.0.0.1:8000';
+    return desktopBaseUrl;
   }
 
   static const Map<String, dynamic> _aiUnavailableFallback = {
