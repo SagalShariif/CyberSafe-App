@@ -12,6 +12,7 @@ class ResponsiveAppShell extends StatelessWidget {
     '/feed',
     '/create-post',
     '/messages',
+    '/calls',
     '/notifications',
     '/profile',
   };

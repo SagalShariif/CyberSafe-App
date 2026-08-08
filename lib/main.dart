@@ -26,6 +26,8 @@ import 'pages/safety_warnings_page.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
 import 'utils/post_navigation.dart';
+import 'pages/calls_history_page.dart';
+import 'widgets/call_history_host.dart';
 import 'widgets/incoming_call_host.dart';
 
 final GlobalKey<NavigatorState> appNavigatorKey = GlobalKey<NavigatorState>();
@@ -79,7 +81,9 @@ class CyberSafeApp extends StatelessWidget {
           builder: (context, child) {
             return IncomingCallHost(
               navigatorKey: appNavigatorKey,
-              child: child ?? const SizedBox.shrink(),
+              child: CallHistoryHost(
+                child: child ?? const SizedBox.shrink(),
+              ),
             );
           },
           home: const AuthGate(),
@@ -92,6 +96,7 @@ class CyberSafeApp extends StatelessWidget {
             '/notifications': (context) => const NotificationsPage(),
             '/friend-requests': (context) => const FriendRequestsPage(),
             '/messages': (context) => const MessagesPage(),
+            '/calls': (context) => const CallsHistoryPage(),
             '/activity': (context) => const ActivityPage(),
             '/admin': (context) => const AdminPage(),
             '/admin/statistics': (context) => const AdminStatisticsPage(),

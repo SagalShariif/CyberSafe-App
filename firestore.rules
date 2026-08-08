@@ -157,6 +157,18 @@ service cloud.firestore {
 
         allow delete: if isOwner(userId);
       }
+
+      // Per-user WhatsApp-style call log (separate from signaling `calls/`).
+      match /callHistory/{callId} {
+        allow read: if isOwner(userId);
+
+        allow create, update: if isOwner(userId)
+          && request.resource.data.ownerId == request.auth.uid
+          && request.resource.data.callId is string
+          && request.resource.data.peerUserId is string;
+
+        allow delete: if isOwner(userId);
+      }
     }
 
     match /posts/{postId} {
@@ -448,7 +460,7 @@ service cloud.firestore {
           || (
             from == 'ringing'
             && to == 'ended'
-            && isCallParticipant()
+            && request.auth.uid == resource.data.callerId
             && request.resource.data.endedAt is timestamp
             && request.resource.data.endedBy == request.auth.uid
           )

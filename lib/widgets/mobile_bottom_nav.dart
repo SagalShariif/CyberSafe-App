@@ -33,6 +33,12 @@ class MobileBottomNav extends StatelessWidget {
       route: '/messages',
     ),
     _NavDestination(
+      icon: Icons.call_outlined,
+      activeIcon: Icons.call,
+      label: 'Calls',
+      route: '/calls',
+    ),
+    _NavDestination(
       icon: Icons.notifications_outlined,
       activeIcon: Icons.notifications,
       label: 'Alerts',
@@ -46,8 +52,10 @@ class MobileBottomNav extends StatelessWidget {
     ),
   ];
 
-  int get _currentIndex =>
-      _destinations.indexWhere((d) => d.route == activeRoute);
+  int get _currentIndex {
+    final index = _destinations.indexWhere((d) => d.route == activeRoute);
+    return index < 0 ? 0 : index;
+  }
 
   void _onTap(BuildContext context, int index) {
     final route = _destinations[index].route;

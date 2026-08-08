@@ -132,6 +132,13 @@ class SideBar extends StatelessWidget {
                               badgeCount: snap.data,
                             ),
                           ),
+                        SidebarItem(
+                          icon: Icons.call_outlined,
+                          title: "Calls",
+                          route: "/calls",
+                          activeRoute: activeRoute,
+                          inDrawer: inDrawer,
+                        ),
                         if (userId == null)
                           SidebarItem(
                             icon: Icons.notifications_outlined,
