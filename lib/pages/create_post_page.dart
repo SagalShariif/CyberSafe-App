@@ -124,107 +124,178 @@ class _CreatePostPageState extends State<CreatePostPage> {
       String? uploadFileName = selectedFileName;
 
       // Pre-upload video bullying check via local ASR (PostService unchanged).
+      // Fail closed: never publish if moderation is unavailable.
       if (selectedVideoFile != null) {
         Map<String, dynamic>? moderation;
-        try {
-          moderation = await MediaModerationService.moderateVideo(
-            filePath: selectedVideoFile!.path,
-          );
-        } catch (e) {
-          debugPrint('Video moderation unavailable, posting anyway: $e');
+        while (moderation == null) {
+          try {
+            debugPrint('CREATE POST MODERATION START');
+            moderation = await MediaModerationService.moderateVideo(
+              filePath: selectedVideoFile!.path,
+            );
+            final transcript =
+                (moderation['transcript'] ?? '').toString();
+            final terms = moderation['detected_terms'];
+            final termsCount = terms is List ? terms.length : 0;
+            final censoredAvailable =
+                MediaModerationService.censoredDownloadUrl(moderation) != null;
+            debugPrint(
+              'CREATE POST MODERATION OK '
+              'transcript_length=${transcript.length} '
+              'is_bullying=${moderation['is_bullying']} '
+              'terms_count=$termsCount '
+              'censored_available=$censoredAvailable',
+            );
+          } catch (e) {
+            debugPrint('CREATE POST MODERATION FAILED error=$e');
+            if (!mounted) return;
+            final retry = await showDialog<bool>(
+              context: context,
+              builder: (ctx) => AlertDialog(
+                title: const Text('Moderation unavailable'),
+                content: const Text(
+                  'Video moderation is unavailable. Please try again.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, false),
+                    child: const Text('Cancel'),
+                  ),
+                  TextButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Retry'),
+                  ),
+                ],
+              ),
+            );
+            if (retry == true) {
+              continue;
+            }
+            // Stay on Create Post; keep selected video.
+            return;
+          }
         }
 
-        if (moderation != null) {
-          if (moderation['no_audio_track'] == true) {
-            if (!mounted) return;
-            final proceed = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                content: const Text(
-                  'Muuqaalkani cod ma laha. Ma rabtaa inaad sidaas kuso dhigto?',
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Cancel'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Post'),
-                  ),
-                ],
+        if (moderation['no_audio_track'] == true) {
+          if (!mounted) return;
+          final proceed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              content: const Text(
+                'Muuqaalkani cod ma laha. Ma rabtaa inaad sidaas kuso dhigto?',
               ),
-            );
-            if (proceed != true) {
-              return;
-            }
-          } else if (moderation['is_bullying'] == true) {
-            if (!mounted) return;
-            final warning = (moderation['warning'] as Map?) ?? {};
-            final transcript = (moderation['transcript'] ?? '').toString();
-            final note = (moderation['timestamp_note'] ?? '').toString();
-            final proceed = await showDialog<bool>(
-              context: context,
-              builder: (ctx) => AlertDialog(
-                title: const Text('Video flagged'),
-                content: SingleChildScrollView(
-                  child: Text(
-                    '${warning['message'] ?? 'Bullying language was detected in this video.'}\n\n'
-                    'Transcript: ${transcript.isEmpty ? '(empty)' : transcript}\n\n'
-                    '$note\n\n'
-                    'A beep-censored copy was generated on the server; the original file was not overwritten.',
-                  ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('Cancel'),
-                  ),
-                  TextButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Post anyway'),
-                  ),
-                ],
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Post'),
+                ),
+              ],
+            ),
+          );
+          if (proceed != true) {
+            return;
+          }
+        } else if (moderation['is_bullying'] == true) {
+          if (!mounted) return;
+          final warning = (moderation['warning'] as Map?) ?? {};
+          final transcript = (moderation['transcript'] ?? '').toString();
+          final note = (moderation['timestamp_note'] ?? '').toString();
+          final censoredUrl =
+              MediaModerationService.censoredDownloadUrl(moderation);
+          final censoredReady = censoredUrl != null && censoredUrl.isNotEmpty;
+          final proceed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Video flagged'),
+              content: SingleChildScrollView(
+                child: Text(
+                  '${warning['message'] ?? 'Bullying language was detected in this video.'}\n\n'
+                  'Transcript: ${transcript.isEmpty ? '(empty)' : transcript}\n\n'
+                  '$note\n\n'
+                  '${censoredReady ? 'A censored version is ready. Post anyway will upload the beep-censored copy; the original file was not overwritten.' : 'A beep-censored copy was not available from the server; posting the original is blocked.'}',
+                ),
               ),
-            );
-            if (proceed != true) {
-              return;
-            }
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Post anyway'),
+                ),
+              ],
+            ),
+          );
+          if (proceed != true) {
+            return;
+          }
 
-            // Post anyway → upload the server beep-censored copy, never the original.
-            final censoredUrl =
-                MediaModerationService.censoredDownloadUrl(moderation);
-            if (censoredUrl == null || censoredUrl.isEmpty) {
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Beep-censored video was not available. Post cancelled to avoid uploading the original.',
-                  ),
+          // Post anyway → upload the server beep-censored copy, never the original.
+          if (!censoredReady) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Beep-censored video was not available. Post cancelled to avoid uploading the original.',
                 ),
-              );
-              return;
-            }
-            try {
-              final censoredPath =
-                  await MediaModerationService.downloadCensoredFile(
-                    censoredUrl,
-                  );
-              final censoredFile = XFile(censoredPath);
-              fileToUpload = censoredFile;
-              uploadFileName = censoredFile.name;
-              debugPrint(
-                'create_post: uploading beep-censored video $censoredPath',
-              );
-            } catch (e) {
-              if (!mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Failed to download censored video: $e'),
+              ),
+            );
+            return;
+          }
+          try {
+            final censoredPath =
+                await MediaModerationService.downloadCensoredFile(
+                  censoredUrl,
+                );
+            final censoredFile = XFile(censoredPath);
+            fileToUpload = censoredFile;
+            uploadFileName = censoredFile.name;
+            debugPrint(
+              'create_post: uploading beep-censored video $censoredPath',
+            );
+          } catch (e) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Failed to download censored video: $e'),
+              ),
+            );
+            return;
+          }
+        } else {
+          // Clean video: show full transcript before publishing (intended UX).
+          if (!mounted) return;
+          final transcript = (moderation['transcript'] ?? '').toString();
+          final proceed = await showDialog<bool>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Video transcript'),
+              content: SingleChildScrollView(
+                child: Text(
+                  transcript.isEmpty
+                      ? 'No speech was detected in this video. Post the original?'
+                      : 'Transcript:\n\n$transcript',
                 ),
-              );
-              return;
-            }
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, false),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx, true),
+                  child: const Text('Post'),
+                ),
+              ],
+            ),
+          );
+          if (proceed != true) {
+            return;
           }
         }
       }

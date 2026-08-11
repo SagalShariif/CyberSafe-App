@@ -5,13 +5,15 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'bullying_service.dart';
+
 /// Client for local Somali ASR + audio/video bullying moderation.
 ///
-/// Text `/predict` stays on [BullyingService.baseUrl] (unchanged).
-/// Media endpoints use [mediaBaseUrl] because the Wav2Vec2 model runs locally.
+/// Uses the same platform-aware FastAPI base URL as [BullyingService]
+/// (web localhost, Android emulator 10.0.2.2, physical Android LAN).
 class MediaModerationService {
-  /// Local FastAPI with ASR loaded. Change for Android emulator to 10.0.2.2.
-  static const String mediaBaseUrl = 'http://10.201.27.222:8000';
+  /// Same backend host selection as text AI / Public Live token endpoint.
+  static String get mediaBaseUrl => BullyingService.baseUrl;
 
   static Uri _uri(String path) => Uri.parse('$mediaBaseUrl$path');
 
@@ -114,7 +116,10 @@ class MediaModerationService {
     request.fields.addAll(fields);
     request.files.add(await http.MultipartFile.fromPath('file', filePath));
 
-    debugPrint('MediaModerationService: POST $path file=$filePath fields=$fields');
+    debugPrint(
+      'MediaModerationService: POST $path baseUrl=$mediaBaseUrl '
+      'file=$filePath fields=$fields',
+    );
 
     final streamed = await request.send().timeout(timeout);
     final response = await http.Response.fromStream(streamed);
