@@ -11,6 +11,7 @@ class ConversationTile extends StatelessWidget {
   final int unreadCount;
   final bool isSelected;
   final bool isOnline;
+  final bool lastMessageIsBullying;
   final VoidCallback onTap;
   final ImageProvider? avatarImage;
   final VoidCallback? onProfileTap;
@@ -25,6 +26,7 @@ class ConversationTile extends StatelessWidget {
     required this.isSelected,
     required this.onTap,
     this.isOnline = false,
+    this.lastMessageIsBullying = false,
     this.avatarImage,
     this.onProfileTap,
     this.safetyUserData,
@@ -129,7 +131,9 @@ class ConversationTile extends StatelessWidget {
                       children: [
                         Expanded(
                           child: Text(
-                            lastMessagePreview.isEmpty
+                            lastMessageIsBullying
+                                ? 'Potentially harmful message'
+                                : lastMessagePreview.isEmpty
                                 ? 'No messages yet'
                                 : lastMessagePreview,
                             maxLines: 1,

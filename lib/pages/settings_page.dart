@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../models/user_settings.dart';
+import '../services/admin_service.dart';
 import '../services/auth_service.dart';
 import '../services/user_service.dart';
 import '../theme/theme_controller.dart';
@@ -239,18 +240,33 @@ class SettingsPage extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
-                _SettingsSection(
-                  title: 'Safety',
-                  children: [
-                    _SettingsActionTile(
-                      icon: Icons.record_voice_over_outlined,
-                      title: 'Live voice moderation',
-                      onTap: () {
-                        Navigator.pushNamed(context, '/live-moderation');
-                      },
-                    ),
-                  ],
+                StreamBuilder<bool>(
+                  stream: AdminService.isAdminStream(userId),
+                  builder: (context, adminSnap) {
+                    if (adminSnap.data != true) {
+                      return const SizedBox.shrink();
+                    }
+                    return Column(
+                      children: [
+                        const SizedBox(height: 24),
+                        _SettingsSection(
+                          title: 'Safety',
+                          children: [
+                            _SettingsActionTile(
+                              icon: Icons.record_voice_over_outlined,
+                              title: 'Live voice moderation',
+                              onTap: () {
+                                Navigator.pushNamed(
+                                  context,
+                                  '/live-moderation',
+                                );
+                              },
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 const SizedBox(height: 24),
                 _SettingsSection(

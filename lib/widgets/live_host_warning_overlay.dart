@@ -5,10 +5,6 @@ import 'package:flutter/material.dart';
 import '../models/live_moderation_warning.dart';
 import '../services/live_kit_service.dart';
 
-const String kSomaliLiveWarningMessage =
-    'Hadalkaaga waxaa laga helay erayo aflagaado ama cagajugleyn ah. '
-    'Fadlan si xushmad leh u hadal.';
-
 /// Compact host-only bullying warning card (Stage 4).
 ///
 /// Does not block End Live / mic / camera / captions — placed as an upper overlay.
@@ -103,124 +99,99 @@ class _LiveHostWarningLayerState extends State<LiveHostWarningLayer> {
     final warning = _visible;
     if (warning == null) return const SizedBox.shrink();
 
+    final term = warning.detectedTerms.isNotEmpty
+        ? warning.detectedTerms.first.toUpperCase()
+        : (warning.rawTranscript.trim().isNotEmpty
+            ? warning.rawTranscript.trim()
+            : 'Flagged speech');
+    final termShort =
+        term.length > 28 ? '${term.substring(0, 28)}…' : term;
+    final confidencePct =
+        (warning.confidence * 100).clamp(0, 100).round();
+
     return Align(
       alignment: Alignment.topCenter,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 56, 12, 0),
+        padding: const EdgeInsets.fromLTRB(12, 54, 12, 0),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 520),
+          constraints: const BoxConstraints(maxWidth: 420),
           child: Material(
             color: Colors.transparent,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: const Color(0xF0141724),
-                borderRadius: BorderRadius.circular(14),
+                color: const Color(0xE0161220),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(
-                  color: const Color(0xFFDC2626).withValues(alpha: 0.55),
+                  color: const Color(0xFFF43F5E).withValues(alpha: 0.55),
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.35),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
+                    color: Colors.black.withValues(alpha: 0.28),
+                    blurRadius: 10,
+                    offset: const Offset(0, 4),
                   ),
                 ],
               ),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 10, 8, 12),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+                padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.only(top: 2),
-                          child: Icon(
-                            Icons.warning_amber_rounded,
-                            color: Color(0xFFF87171),
-                            size: 22,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: Text(
-                            kSomaliLiveWarningMessage,
+                    const Padding(
+                      padding: EdgeInsets.only(top: 1),
+                      child: Icon(
+                        Icons.warning_amber_rounded,
+                        color: Color(0xFFFDA4AF),
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            'Bullying speech detected',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               color: Colors.white,
-                              fontSize: 13.5,
-                              height: 1.35,
-                              fontWeight: FontWeight.w600,
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              height: 1.2,
                             ),
                           ),
-                        ),
-                        IconButton(
-                          tooltip: 'Dismiss',
-                          visualDensity: VisualDensity.compact,
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(
-                            minWidth: 32,
-                            minHeight: 32,
+                          const SizedBox(height: 2),
+                          Text(
+                            warning.confidence > 0
+                                ? '$termShort  ·  Confidence $confidencePct%'
+                                : termShort,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: Colors.white.withValues(alpha: 0.72),
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.2,
+                            ),
                           ),
-                          onPressed: _dismiss,
-                          icon: Icon(
-                            Icons.close,
-                            size: 18,
-                            color: Colors.white.withValues(alpha: 0.75),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Text.rich(
-                      TextSpan(
-                        children: _buildPhraseSpans(warning),
-                      ),
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        height: 1.35,
-                        fontWeight: FontWeight.w500,
+                        ],
                       ),
                     ),
-                    if (warning.detectedTerms.isNotEmpty &&
-                        !_allTermsHighlightedInRaw(warning)) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'Terms: ${warning.detectedTerms.join(', ')}',
-                        style: TextStyle(
-                          color: const Color(0xFFFCA5A5),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    IconButton(
+                      tooltip: 'Dismiss',
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(
+                        minWidth: 30,
+                        minHeight: 30,
                       ),
-                    ],
-                    if (warning.confidence > 0) ...[
-                      const SizedBox(height: 6),
-                      Text(
-                        'Confidence: ${(warning.confidence * 100).clamp(0, 100).round()}%',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.65),
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: TextButton(
-                        onPressed: _dismiss,
-                        style: TextButton.styleFrom(
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                        child: const Text(
-                          'Dismiss',
-                          style: TextStyle(fontWeight: FontWeight.w700),
-                        ),
+                      onPressed: _dismiss,
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 16,
+                        color: Colors.white.withValues(alpha: 0.75),
                       ),
                     ),
                   ],
@@ -231,35 +202,6 @@ class _LiveHostWarningLayerState extends State<LiveHostWarningLayer> {
         ),
       ),
     );
-  }
-
-  List<InlineSpan> _buildPhraseSpans(LiveModerationWarning warning) {
-    final segments = buildWarningHighlightSegments(
-      rawTranscript: warning.rawTranscript,
-      detectedTerms: warning.detectedTerms,
-      censoredTranscript: warning.censoredTranscript,
-    );
-    return [
-      for (final segment in segments)
-        TextSpan(
-          text: segment.text,
-          style: segment.highlight
-              ? const TextStyle(
-                  color: Color(0xFFF87171),
-                  fontWeight: FontWeight.w800,
-                )
-              : null,
-        ),
-    ];
-  }
-
-  bool _allTermsHighlightedInRaw(LiveModerationWarning warning) {
-    final rawLower = warning.rawTranscript.toLowerCase();
-    if (warning.detectedTerms.every((t) => rawLower.contains(t.toLowerCase()))) {
-      return true;
-    }
-    // Alias case: censored masks imply we highlighted ASR spans.
-    return warning.censoredTranscript.contains('****');
   }
 }
 

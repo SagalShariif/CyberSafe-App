@@ -261,6 +261,10 @@ class ChatService {
 
           "lastMessageAt": FieldValue.serverTimestamp(),
 
+          "lastMessageId": messageRef.id,
+
+          "lastMessageIsBullying": false,
+
           "unreadCounts": unread,
         });
       });
@@ -342,6 +346,8 @@ class ChatService {
           "lastMessage": lastMessage,
           "lastMessageSenderId": senderId,
           "lastMessageAt": FieldValue.serverTimestamp(),
+          "lastMessageId": messageRef.id,
+          "lastMessageIsBullying": false,
           "unreadCounts": unread,
         });
       });
@@ -430,6 +436,8 @@ class ChatService {
           'lastMessage': voiceLastMessagePreview,
           'lastMessageSenderId': senderId,
           'lastMessageAt': FieldValue.serverTimestamp(),
+          'lastMessageId': messageRef.id,
+          'lastMessageIsBullying': false,
           'unreadCounts': unread,
         });
       });
@@ -492,6 +500,23 @@ class ChatService {
     );
   }
 
+  static bool _isCurrentLastMessage({
+    required Map<String, dynamic>? convData,
+    required String messageId,
+    required String text,
+  }) {
+    if (convData == null) return false;
+
+    final lastMessageId = convData["lastMessageId"]?.toString() ?? "";
+    if (lastMessageId.isNotEmpty) {
+      return lastMessageId == messageId;
+    }
+
+    // Older conversation docs had no lastMessageId. Only update the preview
+    // if the stored lastMessage text still matches this message.
+    return convData["lastMessage"]?.toString() == text;
+  }
+
   static Future<void> finalizeMessageBullyingCheck({
     required String conversationDocId,
 
@@ -500,29 +525,40 @@ class ChatService {
     required String text,
   }) async {
     final stopwatch = Stopwatch()..start();
+    final convRef = _conversations.doc(conversationDocId);
+    final messageRef = convRef.collection("messages").doc(messageId);
 
     try {
       final result = await BullyingService.predict(text);
+      final isBullying = result["is_bullying"] == true;
 
-      await _conversations
-          .doc(conversationDocId)
-          .collection("messages")
-          .doc(messageId)
-          .update({
-            "isBullying": result["is_bullying"] == true,
+      await FirebaseFirestore.instance.runTransaction((transaction) async {
+        final convSnap = await transaction.get(convRef);
+        final msgSnap = await transaction.get(messageRef);
 
-            "pendingAiCheck": false,
+        if (!msgSnap.exists) return;
+
+        transaction.update(messageRef, {
+          "isBullying": isBullying,
+          "pendingAiCheck": false,
+        });
+
+        if (_isCurrentLastMessage(
+          convData: convSnap.data(),
+          messageId: messageId,
+          text: text,
+        )) {
+          transaction.update(convRef, {
+            "lastMessageIsBullying": isBullying,
           });
+        }
+      });
 
       logOperationTiming('ChatService.finalizeMessageBullyingCheck', stopwatch);
     } catch (e) {
       debugPrint('ChatService.finalizeMessageBullyingCheck error: $e');
 
-      await _conversations
-          .doc(conversationDocId)
-          .collection("messages")
-          .doc(messageId)
-          .update({"pendingAiCheck": false});
+      await messageRef.update({"pendingAiCheck": false});
     }
   }
 

@@ -65,7 +65,7 @@ class SideBar extends StatelessWidget {
                   builder: (context, adminSnap) {
                     final isAdmin = adminSnap.data == true;
 
-                    // Admin sidebar: Feed, Admin Dashboard, Profile only.
+                    // Admin sidebar: Feed, Admin Dashboard, Live Moderation, Profile.
                     // Settings + Logout remain in the footer for everyone.
                     if (isAdmin) {
                       return Column(
@@ -85,6 +85,13 @@ class SideBar extends StatelessWidget {
                             inDrawer: inDrawer,
                           ),
                           SidebarItem(
+                            icon: Icons.record_voice_over_outlined,
+                            title: "Live Moderation",
+                            route: "/live-moderation",
+                            activeRoute: activeRoute,
+                            inDrawer: inDrawer,
+                          ),
+                          SidebarItem(
                             icon: Icons.person_outline,
                             title: "Profile",
                             route: "/profile",
@@ -95,7 +102,7 @@ class SideBar extends StatelessWidget {
                       );
                     }
 
-                    // Normal-user sidebar — unchanged item set.
+                    // Normal-user sidebar — Live Moderation is admin-only.
                     return Column(
                       children: [
                         SidebarItem(
@@ -217,13 +224,6 @@ class SideBar extends StatelessWidget {
                           icon: Icons.podcasts_outlined,
                           title: "Live",
                           route: "/live",
-                          activeRoute: activeRoute,
-                          inDrawer: inDrawer,
-                        ),
-                        SidebarItem(
-                          icon: Icons.record_voice_over_outlined,
-                          title: "Live Moderation",
-                          route: "/live-moderation",
                           activeRoute: activeRoute,
                           inDrawer: inDrawer,
                         ),

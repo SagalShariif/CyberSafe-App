@@ -92,6 +92,7 @@ class _MessageListEntry {
   final DateTime? lastMessageAt;
   final int unreadCount;
   final bool hasConversation;
+  final bool lastMessageIsBullying;
 
   const _MessageListEntry({
     required this.otherUserId,
@@ -101,6 +102,7 @@ class _MessageListEntry {
     required this.lastMessageAt,
     required this.unreadCount,
     required this.hasConversation,
+    this.lastMessageIsBullying = false,
   });
 }
 
@@ -124,6 +126,7 @@ List<_MessageListEntry> _mergeMessageContacts({
       lastMessageAt: conversation.lastMessageAt,
       unreadCount: conversation.unreadFor(currentUserId),
       hasConversation: true,
+      lastMessageIsBullying: conversation.lastMessageIsBullying,
     );
   }
 
@@ -569,6 +572,8 @@ class _ConversationsPanel extends StatelessWidget {
                                     displayName: displayName,
                                     lastMessagePreview:
                                         entry.lastMessagePreview,
+                                    lastMessageIsBullying:
+                                        entry.lastMessageIsBullying,
                                     timeLabel: formatConversationTime(
                                       entry.lastMessageAt,
                                     ),

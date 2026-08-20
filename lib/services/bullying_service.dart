@@ -133,6 +133,77 @@ class BullyingService {
     throw Exception("Failed to connect to AI model");
   }
 
+  /// Public Live chat gate (`POST /predict-live-chat`).
+  ///
+  /// Fail closed: on network/AI failure returns [allowed] = false so the
+  /// message is never published.
+  static Future<Map<String, dynamic>> predictLiveChat(String text) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await _predictLiveChatOnce(text);
+      } catch (error, stackTrace) {
+        final msg =
+            '[BullyingService.predictLiveChat] attempt=${attempt + 1} '
+            'endpoint=/predict-live-chat baseUrl=$baseUrl '
+            'caught exception=$error';
+        debugPrint(msg);
+        developer.log(
+          msg,
+          name: 'BullyingService',
+          error: error,
+          stackTrace: stackTrace,
+        );
+        if (attempt == 0) {
+          await Future.delayed(const Duration(milliseconds: 500));
+          continue;
+        }
+        return {
+          "prediction": "non-bullying",
+          "confidence": 0.0,
+          "is_bullying": false,
+          "detected_terms": <String>[],
+          "allowed": false,
+          "aiUnavailable": true,
+        };
+      }
+    }
+
+    return {
+      "prediction": "non-bullying",
+      "confidence": 0.0,
+      "is_bullying": false,
+      "detected_terms": <String>[],
+      "allowed": false,
+      "aiUnavailable": true,
+    };
+  }
+
+  static Future<Map<String, dynamic>> _predictLiveChatOnce(String text) async {
+    const endpoint = '/predict-live-chat';
+    final uri = Uri.parse('$baseUrl$endpoint');
+    final body = jsonEncode({"text": text});
+
+    debugPrint(
+      '[BullyingService.predictLiveChat] fullUrl=$uri body=$body',
+    );
+
+    final response = await http
+        .post(
+          uri,
+          headers: {"Content-Type": "application/json"},
+          body: body,
+        )
+        .timeout(const Duration(seconds: 8));
+
+    if (response.statusCode == 200) {
+      return jsonDecode(response.body) as Map<String, dynamic>;
+    }
+
+    throw Exception(
+      "predict-live-chat failed status=${response.statusCode}",
+    );
+  }
+
   static const List<String> _fallbackSuggestions = [
     "Aan si xushmad leh u wada hadalno.",
     "Fadlan hadalkaaga si deggan u sheeg.",

@@ -13,6 +13,7 @@ import '../services/user_service.dart';
 import '../utils/media_helpers.dart';
 import '../widgets/live_camera_off_placeholder.dart';
 import '../widgets/live_caption_overlay.dart';
+import '../widgets/live_chat_panel.dart';
 import '../widgets/live_host_warning_overlay.dart';
 
 /// Host screen: LiveKit publish (camera + mic) with local preview.
@@ -66,6 +67,7 @@ class _LiveHostPageState extends State<LiveHostPage> {
     try {
       final profile = await UserService.getUser(uid);
       if (!mounted || profile == null) return;
+      LiveChatAvatarResolver.primeFromUser(uid, profile);
       setState(() => _hostProfile = profile);
     } catch (_) {}
   }
@@ -312,6 +314,17 @@ class _LiveHostPageState extends State<LiveHostPage> {
     return 'Host';
   }
 
+  String get _hostChatName {
+    final username = _hostProfile?.username.trim() ?? '';
+    if (username.isNotEmpty) return username;
+    return _hostDisplayName;
+  }
+
+  String? get _hostChatAvatar {
+    final url = _hostProfile?.profileImageUrl.trim() ?? '';
+    return url.isNotEmpty ? url : null;
+  }
+
   int get _viewerCount {
     if (_liveKit?.isConnected == true) {
       return _liveKit!.connectedViewerCount;
@@ -502,204 +515,89 @@ class _LiveHostPageState extends State<LiveHostPage> {
       profileImageUrl: _hostProfile?.profileImageUrl,
       profileImageBase64: _hostProfile?.profileImageBase64,
     );
-    final initials = userInitials(_hostDisplayName);
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 4, 12, 0),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.close, color: Colors.white),
-            tooltip: 'Back to lobby',
-            onPressed: (_busy || _starting)
-                ? null
-                : () => unawaited(_leaveToLobby()),
-          ),
-          CircleAvatar(
-            radius: 16,
-            backgroundColor: const Color(0xFF334155),
-            backgroundImage: avatar,
-            child: avatar == null
-                ? Text(
-                    initials,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  )
-                : null,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _hostDisplayName,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 16,
-              ),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFFDC2626),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: const Text(
-              'LIVE',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-                fontSize: 11,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
-          const SizedBox(width: 4),
-          Material(
-            color: Colors.white.withValues(alpha: 0.10),
-            borderRadius: BorderRadius.circular(20),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(20),
-              onTap: (_busy || _starting || _liveKit == null)
-                  ? null
-                  : _openViewersSheet,
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.visibility_outlined,
-                      size: 16,
-                      color: Colors.white.withValues(alpha: 0.85),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$_viewerCount',
-                      style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.9),
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 2),
-                    Icon(
-                      Icons.expand_more,
-                      size: 16,
-                      color: Colors.white.withValues(alpha: 0.7),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+    return LiveStageHeader(
+      displayName: _hostDisplayName,
+      avatar: avatar,
+      initials: userInitials(_hostDisplayName),
+      viewerCount: _viewerCount,
+      onClose: (_busy || _starting)
+          ? null
+          : () => unawaited(_leaveToLobby()),
+      onViewerCountTap: (_busy || _starting || _liveKit == null)
+          ? null
+          : _openViewersSheet,
+      // Mobile: stacked below header; wide: same row — never forced into info Row.
+      trailingActions: _buildHostControlIcons(),
     );
   }
 
-  Widget _buildBottomControls() {
+  /// Three equal circular icons — no outer pill. Wired to existing handlers.
+  Widget _buildHostControlIcons() {
     final controlsEnabled = !_busy && !_starting && _liveKit != null;
 
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _LiveRoundIconButton(
+          tooltip: _micEnabled ? 'Mute microphone' : 'Unmute microphone',
+          icon: _micEnabled ? Icons.mic_rounded : Icons.mic_off_rounded,
+          background: _micEnabled
+              ? Colors.black.withValues(alpha: 0.45)
+              : const Color(0xFFE11D48).withValues(alpha: 0.92),
+          onPressed: controlsEnabled
+              ? () => unawaited(_toggleMicrophone())
+              : null,
+        ),
+        const SizedBox(width: 8),
+        _LiveRoundIconButton(
+          tooltip: _cameraEnabled ? 'Turn camera off' : 'Turn camera on',
+          icon: _cameraEnabled
+              ? Icons.videocam_rounded
+              : Icons.videocam_off_rounded,
+          background: Colors.black.withValues(alpha: 0.45),
+          onPressed:
+              controlsEnabled ? () => unawaited(_toggleCamera()) : null,
+        ),
+        const SizedBox(width: 8),
+        _LiveRoundIconButton(
+          tooltip: 'End Live',
+          icon: Icons.call_end_rounded,
+          background: const Color(0xFFE11D48),
+          onPressed: controlsEnabled ? _endLive : null,
+        ),
+      ],
+    );
+  }
+
+  /// Caption + chat only. Keyboard lifts this strip; video/header/dock stay put.
+  Widget _buildLowerStageChrome() {
+    final lk = _liveKit;
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
+      padding: EdgeInsets.fromLTRB(8, 0, 8, 10 + keyboard),
       child: Column(
         mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (!_micEnabled)
-            Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 8),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.12),
-                  ),
-                ),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.mic_off, color: Colors.white70, size: 14),
-                      SizedBox(width: 6),
-                      Text(
-                        'You are muted',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: Row(
-                children: [
-                  _HostControlIconButton(
-                    tooltip:
-                        _micEnabled ? 'Mute microphone' : 'Unmute microphone',
-                    icon: _micEnabled ? Icons.mic : Icons.mic_off,
-                    emphasized: !_micEnabled,
-                    onPressed: controlsEnabled
-                        ? () => unawaited(_toggleMicrophone())
-                        : null,
-                  ),
-                  const SizedBox(width: 6),
-                  _HostControlIconButton(
-                    tooltip:
-                        _cameraEnabled ? 'Turn camera off' : 'Turn camera on',
-                    icon: _cameraEnabled ? Icons.videocam : Icons.videocam_off,
-                    onPressed: controlsEnabled
-                        ? () => unawaited(_toggleCamera())
-                        : null,
-                  ),
-                  const Spacer(),
-                  SizedBox(
-                    height: 44,
-                    child: ElevatedButton(
-                      onPressed: controlsEnabled ? _endLive : null,
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFDC2626),
-                        foregroundColor: Colors.white,
-                        disabledBackgroundColor:
-                            const Color(0xFFDC2626).withValues(alpha: 0.4),
-                        elevation: 0,
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                      ),
-                      child: const Text(
-                        'End Live',
-                        style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 14,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          LiveCaptionLayer(
+            captionListenable: lk?.captionText,
+            padding: const EdgeInsets.symmetric(horizontal: 36),
+          ),
+          const SizedBox(height: 12),
+          LiveChatCard(
+            liveKit: lk,
+            enabled: !_starting &&
+                !_busy &&
+                !_closing &&
+                lk != null &&
+                lk.isConnected,
+            senderUid:
+                FirebaseAuth.instance.currentUser?.uid ?? _session.hostId,
+            senderName: _hostChatName,
+            senderAvatar: _hostChatAvatar,
+            hostId: _session.hostId,
+            keyboardInset: keyboard,
           ),
         ],
       ),
@@ -719,14 +617,14 @@ class _LiveHostPageState extends State<LiveHostPage> {
       },
       child: Scaffold(
         backgroundColor: Colors.black,
+        // Keep video/header/controls fixed; only the bottom chrome uses viewInsets.
+        resizeToAvoidBottomInset: false,
         body: SafeArea(
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // Stable camera layer — not rebuilt by caption ValueListenable.
               _buildStableCameraLayer(localTrack),
 
-              // Subtle top / bottom dark gradients over the video.
               const IgnorePointer(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -734,18 +632,18 @@ class _LiveHostPageState extends State<LiveHostPage> {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        Color(0x99000000),
+                        Color(0x77000000),
                         Color(0x00000000),
                         Color(0x00000000),
-                        Color(0xB3000000),
+                        Color(0x55000000),
+                        Color(0x88000000),
                       ],
-                      stops: [0.0, 0.18, 0.62, 1.0],
+                      stops: [0.0, 0.12, 0.45, 0.72, 1.0],
                     ),
                   ),
                 ),
               ),
 
-              // Top chrome
               Positioned(
                 top: 0,
                 left: 0,
@@ -753,7 +651,6 @@ class _LiveHostPageState extends State<LiveHostPage> {
                 child: _buildTopOverlay(),
               ),
 
-              // Stage 4: host-only bullying warning (does not cover controls).
               Positioned(
                 top: 0,
                 left: 0,
@@ -761,25 +658,11 @@ class _LiveHostPageState extends State<LiveHostPage> {
                 child: LiveHostWarningOverlay(liveKit: _liveKit),
               ),
 
-              // Raw captions — listens separately from the warning card.
-              Positioned.fill(
-                child: LiveCaptionLayer(
-                  captionListenable: _liveKit?.captionText,
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    0,
-                    16,
-                    _micEnabled ? 86 : 118,
-                  ),
-                ),
-              ),
-
-              // Bottom control bar
               Positioned(
                 left: 0,
                 right: 0,
                 bottom: 0,
-                child: _buildBottomControls(),
+                child: _buildLowerStageChrome(),
               ),
             ],
           ),
@@ -815,35 +698,43 @@ class _StableHostCameraPreviewState extends State<_StableHostCameraPreview> {
   }
 }
 
-class _HostControlIconButton extends StatelessWidget {
+/// Equal circular Live control (mic / camera / hang-up / leave).
+class _LiveRoundIconButton extends StatelessWidget {
+  static const double size = 48;
+
   final String tooltip;
   final IconData icon;
+  final Color background;
   final VoidCallback? onPressed;
-  final bool emphasized;
 
-  const _HostControlIconButton({
+  const _LiveRoundIconButton({
     required this.tooltip,
     required this.icon,
+    required this.background,
     required this.onPressed,
-    this.emphasized = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final enabled = onPressed != null;
     return Tooltip(
       message: tooltip,
       child: Material(
-        color: emphasized
-            ? const Color(0xFFDC2626).withValues(alpha: 0.85)
-            : Colors.white.withValues(alpha: 0.12),
+        color: background.withValues(alpha: enabled ? 1 : 0.45),
         shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        elevation: 0,
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: onPressed,
           child: SizedBox(
-            width: 44,
-            height: 44,
-            child: Icon(icon, color: Colors.white, size: 22),
+            width: size,
+            height: size,
+            child: Icon(
+              icon,
+              color: Colors.white.withValues(alpha: enabled ? 1 : 0.5),
+              size: 21,
+            ),
           ),
         ),
       ),

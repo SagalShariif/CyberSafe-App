@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 /// Bottom-of-video caption chip for LiveKit ASR (`cybersafe.asr`).
+///
+/// Appearance/placement only — does not change caption/moderation behavior.
 class LiveCaptionOverlay extends StatelessWidget {
   final String text;
 
@@ -13,26 +15,37 @@ class LiveCaptionOverlay extends StatelessWidget {
 
     return IgnorePointer(
       child: Align(
-        alignment: Alignment.bottomCenter,
+        alignment: Alignment.center,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: const BoxConstraints(maxWidth: 360),
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.66),
-              borderRadius: BorderRadius.circular(12),
+              color: Colors.black.withValues(alpha: 0.55),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.12),
+              ),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x66000000),
+                  blurRadius: 8,
+                  offset: Offset(0, 2),
+                ),
+              ],
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               child: Text(
                 trimmed,
                 textAlign: TextAlign.center,
-                maxLines: 3,
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: Colors.white,
-                  fontSize: 15,
-                  height: 1.35,
-                  fontWeight: FontWeight.w500,
+                  fontSize: 13,
+                  height: 1.25,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.1,
                 ),
               ),
             ),
@@ -51,7 +64,7 @@ class LiveCaptionLayer extends StatelessWidget {
   const LiveCaptionLayer({
     super.key,
     required this.captionListenable,
-    this.padding = const EdgeInsets.fromLTRB(16, 0, 16, 20),
+    this.padding = EdgeInsets.zero,
   });
 
   @override

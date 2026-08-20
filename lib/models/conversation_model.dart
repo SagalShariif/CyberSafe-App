@@ -7,6 +7,7 @@ class ConversationModel {
   final String lastMessage;
   final DateTime? lastMessageAt;
   final Map<String, int> unreadCounts;
+  final bool lastMessageIsBullying;
 
   const ConversationModel({
     required this.id,
@@ -15,6 +16,7 @@ class ConversationModel {
     this.lastMessage = "",
     this.lastMessageAt,
     this.unreadCounts = const {},
+    this.lastMessageIsBullying = false,
   });
 
   factory ConversationModel.fromFirestore(DocumentSnapshot doc) {
@@ -30,6 +32,7 @@ class ConversationModel {
       lastMessage: data["lastMessage"]?.toString() ?? "",
       lastMessageAt: lastMessageAt is Timestamp ? lastMessageAt.toDate() : null,
       unreadCounts: unreadRaw.map((k, v) => MapEntry(k, (v as num).toInt())),
+      lastMessageIsBullying: data["lastMessageIsBullying"] == true,
     );
   }
 

@@ -15,6 +15,7 @@ import '../utils/media_helpers.dart';
 import '../widgets/delayed_remote_video.dart';
 import '../widgets/live_camera_off_placeholder.dart';
 import '../widgets/live_caption_overlay.dart';
+import '../widgets/live_chat_panel.dart';
 
 /// Viewer screen: LiveKit subscribe-only (host video + moderated audio).
 class LiveViewerPage extends StatefulWidget {
@@ -40,8 +41,13 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
   bool? _lastLoggedCameraOff;
   bool? _lastLoggedHostMuted;
   AppUser? _hostProfile;
+  AppUser? _selfProfile;
   StreamSubscription<LiveSessionModel?>? _sessionSub;
   LiveKitService? _liveKit;
+
+  /// Local system welcome — once per successful join (not published/moderated).
+  bool _joinWelcomeShown = false;
+  String? _joinWelcomeText;
 
   /// Keeps the platform video view stable across overlay/setState rebuilds.
   final GlobalKey _stableVideoKey = GlobalKey();
@@ -51,6 +57,7 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     super.initState();
     _session = widget.session;
     unawaited(_loadHostProfile());
+    unawaited(_loadSelfProfile());
     _sessionSub = LiveSessionService.sessionStream(_session.id).listen((s) {
       if (!mounted || s == null) return;
       setState(() => _session = s);
@@ -68,7 +75,19 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     try {
       final profile = await UserService.getUser(hostId);
       if (!mounted || profile == null) return;
+      LiveChatAvatarResolver.primeFromUser(hostId, profile);
       setState(() => _hostProfile = profile);
+    } catch (_) {}
+  }
+
+  Future<void> _loadSelfProfile() async {
+    final uid = FirebaseAuth.instance.currentUser?.uid;
+    if (uid == null || uid.isEmpty) return;
+    try {
+      final profile = await UserService.getUser(uid);
+      if (!mounted || profile == null) return;
+      LiveChatAvatarResolver.primeFromUser(uid, profile);
+      setState(() => _selfProfile = profile);
     } catch (_) {}
   }
 
@@ -192,6 +211,13 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
         _status = lk.status;
         _hasRemoteVideo = lk.hostCameraAvailable.value;
         _hostCameraMuted = lk.hostCameraMuted.value;
+        if (!_joinWelcomeShown) {
+          _joinWelcomeShown = true;
+          final hostName = _hostDisplayName.trim().isNotEmpty
+              ? _hostDisplayName.trim()
+              : 'Host';
+          _joinWelcomeText = 'kusoo dhawoow live-ka $hostName.';
+        }
       });
       _logCameraUiState(
         cameraMuted: lk.hostCameraMuted.value,
@@ -262,6 +288,25 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     final fromSession = _session.hostName.trim();
     if (fromSession.isNotEmpty) return fromSession;
     return 'Host';
+  }
+
+  String get _selfChatName {
+    final profile = _selfProfile;
+    if (profile != null) {
+      final username = profile.username.trim();
+      if (username.isNotEmpty) return username;
+      final display = profile.displayName.trim();
+      if (display.isNotEmpty) return display;
+    }
+    return FirebaseAuth.instance.currentUser?.displayName?.trim().isNotEmpty ==
+            true
+        ? FirebaseAuth.instance.currentUser!.displayName!.trim()
+        : 'Viewer';
+  }
+
+  String? get _selfChatAvatar {
+    final url = _selfProfile?.profileImageUrl.trim() ?? '';
+    return url.isNotEmpty ? url : null;
   }
 
   Widget _buildHostVideo({
@@ -465,120 +510,70 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
       profileImageUrl: _hostProfile?.profileImageUrl,
       profileImageBase64: _hostProfile?.profileImageBase64,
     );
-    final initials = userInitials(_hostDisplayName);
-    final viewerCount = _session.viewerCount;
+    return LiveStageHeader(
+      displayName: _hostDisplayName,
+      avatar: avatar,
+      initials: userInitials(_hostDisplayName),
+      viewerCount: _session.viewerCount,
+      onClose: _joining ? null : () => unawaited(_leave(pop: true)),
+      // Mobile: stacked below header; wide: same row — never forced into info Row.
+      trailingActions: _buildLeaveIconButton(),
+    );
+  }
 
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(4, 4, 12, 0),
-      child: Row(
-        children: [
-          IconButton(
-            icon: const Icon(Icons.close, color: Colors.white),
-            tooltip: 'Leave',
-            onPressed: _joining ? null : () => unawaited(_leave(pop: true)),
-          ),
-          CircleAvatar(
-            radius: 16,
-            backgroundColor: const Color(0xFF334155),
-            backgroundImage: avatar,
-            child: avatar == null
-                ? Text(
-                    initials,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  )
-                : null,
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              _hostDisplayName,
-              style: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w700,
-                fontSize: 16,
-              ),
-              overflow: TextOverflow.ellipsis,
+  /// Single circular exit — same size language as host round controls.
+  Widget _buildLeaveIconButton() {
+    final enabled = !_joining;
+    return Tooltip(
+      message: 'Leave Live',
+      child: Material(
+        color: Colors.black.withValues(alpha: 0.45),
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        elevation: 0,
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: enabled ? () => unawaited(_leave(pop: true)) : null,
+          child: SizedBox(
+            width: 48,
+            height: 48,
+            child: Icon(
+              Icons.logout_rounded,
+              color: Colors.white.withValues(alpha: enabled ? 1 : 0.45),
+              size: 21,
             ),
           ),
-          const SizedBox(width: 8),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xFFDC2626),
-              borderRadius: BorderRadius.circular(5),
-            ),
-            child: const Text(
-              'LIVE',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-                fontSize: 11,
-                letterSpacing: 0.4,
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          Icon(
-            Icons.visibility_outlined,
-            size: 16,
-            color: Colors.white.withValues(alpha: 0.75),
-          ),
-          const SizedBox(width: 4),
-          Text(
-            '$viewerCount',
-            style: TextStyle(
-              color: Colors.white.withValues(alpha: 0.85),
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildBottomControls() {
+  /// Caption + chat only. Keyboard lifts this strip; video/header/Leave stay put.
+  Widget _buildLowerStageChrome(LiveKitService? lk) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: Colors.black.withValues(alpha: 0.45),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      padding: EdgeInsets.fromLTRB(8, 0, 8, 10 + keyboard),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          LiveCaptionLayer(
+            captionListenable: lk?.captionText,
+            padding: const EdgeInsets.symmetric(horizontal: 36),
           ),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-            child: SizedBox(
-              height: 44,
-              child: TextButton.icon(
-                onPressed:
-                    _joining ? null : () => unawaited(_leave(pop: true)),
-                icon: const Icon(Icons.logout, size: 18, color: Colors.white),
-                label: const Text(
-                  'Leave live',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 14,
-                  ),
-                ),
-                style: TextButton.styleFrom(
-                  minimumSize: const Size(44, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ),
+          const SizedBox(height: 12),
+          LiveChatCard(
+            liveKit: lk,
+            enabled: !_joining && !_leaving && lk != null && lk.isConnected,
+            senderUid: FirebaseAuth.instance.currentUser?.uid ?? '',
+            senderName: _selfChatName,
+            senderAvatar: _selfChatAvatar,
+            hostId: _session.hostId,
+            systemWelcomeText: _joinWelcomeText,
+            keyboardInset: keyboard,
           ),
-        ),
+        ],
       ),
     );
   }
@@ -589,7 +584,6 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Stable media layer — captions / mute / count must not recreate renderer.
         _buildStableVideoLayer(),
 
         const IgnorePointer(
@@ -599,12 +593,13 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  Color(0x99000000),
+                  Color(0x77000000),
                   Color(0x00000000),
                   Color(0x00000000),
-                  Color(0xB3000000),
+                  Color(0x55000000),
+                  Color(0x88000000),
                 ],
-                stops: [0.0, 0.18, 0.58, 1.0],
+                stops: [0.0, 0.12, 0.45, 0.72, 1.0],
               ),
             ),
           ),
@@ -617,7 +612,6 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
           child: _buildTopOverlay(),
         ),
 
-        // Host-muted chip — upper-middle, never covers captions/controls.
         if (lk != null)
           ValueListenableBuilder<bool>(
             valueListenable: lk.hostMicrophoneMuted,
@@ -630,7 +624,6 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
             },
           ),
 
-        // Compact connection status (hidden when working).
         if (lk != null && !_joining)
           ValueListenableBuilder<bool>(
             valueListenable: lk.moderatedAudioAvailable,
@@ -640,13 +633,14 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
                 builder: (context, __, ___) {
                   final message = _compactStatusMessage(lk);
                   if (message == null) return const SizedBox.shrink();
-                  // Avoid stacking under the mute chip awkwardly.
                   final micMuted = lk.hostMicrophoneMuted.value;
                   return Align(
-                    alignment:
-                        micMuted ? const Alignment(0, -0.12) : Alignment.topCenter,
+                    alignment: micMuted
+                        ? const Alignment(0, -0.12)
+                        : Alignment.topCenter,
                     child: Padding(
-                      padding: EdgeInsets.fromLTRB(12, micMuted ? 0 : 56, 12, 0),
+                      padding:
+                          EdgeInsets.fromLTRB(12, micMuted ? 0 : 56, 12, 0),
                       child: _StatusChip(message: message),
                     ),
                   );
@@ -655,19 +649,11 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
             },
           ),
 
-        // Captions — separate lightweight overlay above bottom controls.
-        Positioned.fill(
-          child: LiveCaptionLayer(
-            captionListenable: lk?.captionText,
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 86),
-          ),
-        ),
-
         Positioned(
           left: 0,
           right: 0,
           bottom: 0,
-          child: _buildBottomControls(),
+          child: _buildLowerStageChrome(lk),
         ),
       ],
     );
@@ -688,6 +674,8 @@ class _LiveViewerPageState extends State<LiveViewerPage> {
       },
       child: Scaffold(
         backgroundColor: Colors.black,
+        // Keep video/header/Leave fixed; only the bottom chrome uses viewInsets.
+        resizeToAvoidBottomInset: false,
         body: kIsWeb
             ? Center(
                 child: ConstrainedBox(

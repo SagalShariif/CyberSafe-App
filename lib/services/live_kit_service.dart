@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:livekit_client/livekit_client.dart';
 
 import '../config/live_stream_config.dart';
+import '../models/live_chat_message.dart';
 import '../models/live_moderation_warning.dart';
 import '../utils/web_video_playout_delay.dart';
 import 'bullying_service.dart';
@@ -18,6 +19,12 @@ const String kLiveModerationTopic = 'cybersafe.moderation';
 
 /// Sync metadata from the Python worker (measured moderated-audio delay).
 const String kLiveSyncTopic = 'cybersafe.sync';
+
+/// Session-only Public Live chat (viewer/host text). Never persisted.
+const String kLiveChatTopic = 'cybersafe.chat';
+
+/// Soft cap on in-memory chat history for the current Live session.
+const int kLiveChatMaxMessages = 120;
 
 /// Cooldown for repeated identical host warnings (same content fingerprint).
 const Duration kModerationWarningCooldown = Duration(seconds: 5);
@@ -135,6 +142,10 @@ class LiveKitService extends ChangeNotifier {
   final ValueNotifier<List<LiveViewerInfo>> connectedViewers =
       ValueNotifier<List<LiveViewerInfo>>(const <LiveViewerInfo>[]);
 
+  /// Session-only live chat messages (cleared on disconnect).
+  final ValueNotifier<List<LiveChatMessage>> chatMessages =
+      ValueNotifier<List<LiveChatMessage>>(const <LiveChatMessage>[]);
+
   int? _lastCaptionChunkIndex;
   String _lastCaptionDisplay = '';
   String _lastFinalTranscript = '';
@@ -146,6 +157,7 @@ class LiveKitService extends ChangeNotifier {
   bool _cameraNotifierDisposed = false;
   bool _micNotifierDisposed = false;
   bool _viewersNotifierDisposed = false;
+  bool _chatNotifierDisposed = false;
   String _role = '';
   String _connectedRoomName = '';
   String _localIdentity = '';
@@ -164,6 +176,7 @@ class LiveKitService extends ChangeNotifier {
   bool _lastHostMicrophoneMuted = false;
   bool _sawHostMicrophonePublication = false;
   Set<String> _knownViewerIdentities = <String>{};
+  final Set<String> _seenChatFingerprints = <String>{};
 
   Room? get room => _room;
   ConnectionState get connectionState =>
@@ -524,6 +537,7 @@ class LiveKitService extends ChangeNotifier {
         _clearHostCameraState();
         _clearHostMicrophoneState();
         _clearConnectedViewers();
+        _clearChatMessages();
         _setStatus('Disconnected ($reason)');
         _notify();
       })
@@ -1190,6 +1204,8 @@ class LiveKitService extends ChangeNotifier {
     final isAsr = topic == kLiveAsrTopic || (topic.isEmpty && type == 'asr');
     final isModeration = topic == kLiveModerationTopic ||
         (topic.isEmpty && type == 'live_moderation_warning');
+    final isChat = topic == kLiveChatTopic ||
+        (topic.isEmpty && type == 'live_chat');
 
     if (isSync) {
       _applySyncMap(map);
@@ -1203,11 +1219,107 @@ class LiveKitService extends ChangeNotifier {
       return;
     }
 
+    if (isChat) {
+      _applyChatMap(map);
+      return;
+    }
+
     if (!isAsr) {
       return;
     }
 
     _applyAsrCaptionMap(map);
+  }
+
+  void _applyChatMap(Map<String, dynamic> map) {
+    if (_chatNotifierDisposed || _disposed) return;
+    try {
+      final message = LiveChatMessage.fromJson(map);
+      if (message.text.trim().isEmpty || message.senderUid.isEmpty) {
+        return;
+      }
+      _appendChatMessage(message);
+    } catch (e) {
+      debugPrint('LiveKitService: chat packet parse error: $e');
+    }
+  }
+
+  void _appendChatMessage(LiveChatMessage message) {
+    if (_chatNotifierDisposed || _disposed) return;
+    final fp = message.fingerprint;
+    if (_seenChatFingerprints.contains(fp)) {
+      return;
+    }
+    _seenChatFingerprints.add(fp);
+
+    final next = List<LiveChatMessage>.from(chatMessages.value)..add(message);
+    if (next.length > kLiveChatMaxMessages) {
+      final overflow = next.length - kLiveChatMaxMessages;
+      next.removeRange(0, overflow);
+    }
+    chatMessages.value = next;
+  }
+
+  void _clearChatMessages() {
+    _seenChatFingerprints.clear();
+    if (_chatNotifierDisposed) return;
+    if (chatMessages.value.isNotEmpty) {
+      chatMessages.value = const <LiveChatMessage>[];
+    }
+  }
+
+  /// Publishes a **already-moderated** chat message on [kLiveChatTopic].
+  ///
+  /// Callers must gate with `/predict-live-chat` before invoking this.
+  /// LiveKit does not echo data packets to the publisher, so the message is
+  /// also appended locally after a successful publish.
+  Future<bool> publishChatMessage({
+    required String senderUid,
+    required String senderName,
+    String? senderAvatar,
+    required String text,
+  }) async {
+    if (_disposed) return false;
+    final room = _room;
+    final local = room?.localParticipant;
+    if (room == null || local == null || !isConnected) {
+      debugPrint('LiveKitService: publishChatMessage skipped (not connected)');
+      return false;
+    }
+
+    final trimmed = text.trim();
+    if (trimmed.isEmpty || senderUid.trim().isEmpty) {
+      return false;
+    }
+
+    final avatar = senderAvatar?.trim();
+    final message = LiveChatMessage(
+      senderUid: senderUid.trim(),
+      senderName: senderName.trim().isNotEmpty
+          ? senderName.trim()
+          : 'Viewer',
+      senderAvatar: (avatar != null && avatar.isNotEmpty) ? avatar : null,
+      text: trimmed,
+      timestamp: DateTime.now(),
+    );
+
+    try {
+      final bytes = utf8.encode(jsonEncode(message.toJson()));
+      await local.publishData(
+        bytes,
+        reliable: true,
+        topic: kLiveChatTopic,
+      );
+      _appendChatMessage(message);
+      debugPrint(
+        'LiveKitService: chat published uid=${message.senderUid} '
+        'chars=${trimmed.length}',
+      );
+      return true;
+    } catch (e) {
+      debugPrint('LiveKitService: publishChatMessage error: $e');
+      return false;
+    }
   }
 
   void _applyModerationWarningMap(Map<String, dynamic> map) {
@@ -1498,6 +1610,7 @@ class LiveKitService extends ChangeNotifier {
     _clearHostCameraState();
     _clearHostMicrophoneState();
     _clearConnectedViewers();
+    _clearChatMessages();
     _connectedRoomName = '';
     _localIdentity = '';
 
@@ -1542,6 +1655,7 @@ class LiveKitService extends ChangeNotifier {
     _clearHostCameraState();
     _clearHostMicrophoneState();
     _clearConnectedViewers();
+    _clearChatMessages();
     _captionNotifierDisposed = true;
     _warningNotifierDisposed = true;
     _moderatedNotifierDisposed = true;
@@ -1550,6 +1664,7 @@ class LiveKitService extends ChangeNotifier {
     _cameraNotifierDisposed = true;
     _micNotifierDisposed = true;
     _viewersNotifierDisposed = true;
+    _chatNotifierDisposed = true;
     captionText.dispose();
     moderationWarning.dispose();
     moderatedAudioAvailable.dispose();
@@ -1559,6 +1674,7 @@ class LiveKitService extends ChangeNotifier {
     hostCameraMuted.dispose();
     hostMicrophoneMuted.dispose();
     connectedViewers.dispose();
+    chatMessages.dispose();
     unawaited(disconnect());
     super.dispose();
   }
