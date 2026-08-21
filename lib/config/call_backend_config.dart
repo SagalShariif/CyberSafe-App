@@ -7,7 +7,7 @@ class CallBackendConfig {
   CallBackendConfig._();
 
   static const String _runpodBaseUrl =
-      'https://8f9qu0waymaz7t-8000.proxy.runpod.net';
+      'https://gmdpdu60cvvo4u-8000.proxy.runpod.net';
 
   /// Same RunPod HTTPS host for physical Android, emulator, web, and desktop.
   static String get baseUrl => _runpodBaseUrl;

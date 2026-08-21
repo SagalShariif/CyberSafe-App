@@ -11,7 +11,7 @@ class BullyingService {
   /// Intentionally separate from private-call CallBackendConfig so call
   /// routing is not merged into public Live.
   static const String _runpodBaseUrl =
-      'https://8f9qu0waymaz7t-8000.proxy.runpod.net';
+      'https://gmdpdu60cvvo4u-8000.proxy.runpod.net';
 
   static bool _loggedPublicBackendTarget = false;
 

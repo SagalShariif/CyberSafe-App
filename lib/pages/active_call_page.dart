@@ -454,6 +454,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
           CallPeerAvatar(userId: otherId),
           const SizedBox(height: 20),
           CallPeerName(userId: otherId),
+          if (media?.isRemoteMicrophoneMuted == true) ...[
+            const SizedBox(height: 12),
+            _remoteMutedBadge(),
+          ],
           const SizedBox(height: 10),
           _statusLine(media),
           if (_mediaError != null) ...[
@@ -476,8 +480,10 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
     required String otherId,
     required CallLiveKitService? media,
   }) {
-    final remote = media?.remoteVideoTrack;
-    final local = media?.localVideoTrack;
+    final remoteOn = media?.isRemoteCameraOn == true;
+    final remote = remoteOn ? media?.remoteVideoTrack : null;
+    final localOn = media?.isCameraEnabled == true;
+    final local = localOn ? media?.localVideoTrack : null;
 
     return Stack(
       fit: StackFit.expand,
@@ -497,7 +503,17 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
                 const SizedBox(height: 16),
                 CallPeerName(userId: otherId),
                 const SizedBox(height: 8),
-                _statusLine(media),
+                if (media?.hasRemoteParticipant == true)
+                  Text(
+                    'Camera off',
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.7),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  )
+                else
+                  _statusLine(media),
               ],
             ),
           ),
@@ -533,7 +549,7 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
             ],
           ),
         ),
-        if (local != null && media?.isCameraEnabled == true)
+        if (local != null)
           Positioned(
             right: 16,
             top: 72,
@@ -549,6 +565,44 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
                 ),
               ),
             ),
+          )
+        else
+          Positioned(
+            right: 16,
+            top: 72,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Container(
+                width: 110,
+                height: 160,
+                color: const Color(0xFF1C1F28),
+                child: const Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      Icons.videocam_off,
+                      color: Colors.white70,
+                      size: 28,
+                    ),
+                    SizedBox(height: 8),
+                    Text(
+                      'Camera off',
+                      style: TextStyle(
+                        color: Colors.white70,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        if (media?.isRemoteMicrophoneMuted == true)
+          Positioned(
+            left: 16,
+            bottom: 112,
+            child: _remoteMutedBadge(),
           ),
         if (_mediaError != null)
           Positioned(
@@ -568,6 +622,31 @@ class _ActiveCallPageState extends State<ActiveCallPage> {
           child: _buildControls(isVideo: true, media: media),
         ),
       ],
+    );
+  }
+
+  Widget _remoteMutedBadge() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.mic_off, color: Colors.white, size: 16),
+          SizedBox(width: 6),
+          Text(
+            'Muted',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
     );
   }
 
