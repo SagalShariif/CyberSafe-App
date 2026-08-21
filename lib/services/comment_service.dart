@@ -29,6 +29,8 @@ class CommentService {
   /// Saves comment immediately; AI check runs in background via [finalizeBullyingCheck].
 
   static Future<String> addComment({
+    required String commentId,
+
     required String postId,
 
     required String userId,
@@ -67,7 +69,7 @@ class CommentService {
     final resolvedUserName =
         userName ?? await UserService.getDisplayName(userId);
 
-    final commentRef = db.collection("comments").doc();
+    final commentRef = db.collection("comments").doc(commentId);
 
     await commentRef.set({
       "postId": postId,
@@ -190,7 +192,7 @@ class CommentService {
     return FirebaseFirestore.instance
         .collection("comments")
         .where("postId", isEqualTo: postId)
-        .orderBy("createdAt", descending: false)
+        .orderBy("createdAt", descending: true)
         .limit(commentsLimit)
         .snapshots();
   }

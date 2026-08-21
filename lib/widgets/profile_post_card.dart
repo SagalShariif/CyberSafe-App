@@ -392,6 +392,7 @@ class _ProfilePostDetailBody extends StatelessWidget {
             final comment = commentDoc.data() as Map<String, dynamic>;
 
             return CommentTile(
+              key: ValueKey(commentDoc.id),
               commentId: commentDoc.id,
               comment: comment,
               postId: postId,

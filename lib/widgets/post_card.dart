@@ -933,6 +933,13 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
   final FocusNode _commentFocusNode = FocusNode();
   bool _isSending = false;
   final List<Map<String, dynamic>> _pendingComments = [];
+  late final Stream<QuerySnapshot<Map<String, dynamic>>> _commentsStream;
+
+  @override
+  void initState() {
+    super.initState();
+    _commentsStream = CommentService.commentsForPost(widget.postId);
+  }
 
   @override
   void dispose() {
@@ -987,13 +994,14 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
       }
     }
 
-    final pendingId = 'pending_${DateTime.now().microsecondsSinceEpoch}';
+    final commentId =
+        FirebaseFirestore.instance.collection('comments').doc().id;
     final userName = user.displayName ?? 'You';
 
     setState(() {
       _isSending = true;
       _pendingComments.insert(0, {
-        'id': pendingId,
+        'id': commentId,
         'userId': user.uid,
         'userName': userName,
         'text': text,
@@ -1005,7 +1013,8 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     _commentController.clear();
 
     try {
-      final commentId = await CommentService.addComment(
+      await CommentService.addComment(
+        commentId: commentId,
         postId: widget.postId,
         userId: user.uid,
         text: text,
@@ -1017,11 +1026,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
         userName: userName,
       );
 
-      if (mounted) {
-        setState(() {
-          _pendingComments.removeWhere((c) => c['id'] == pendingId);
-        });
-      }
+      debugPrint('COMMENT_WRITE_SUCCESS id=$commentId');
 
       unawaited(
         CommentService.finalizeBullyingCheck(
@@ -1034,7 +1039,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     } on CommentSuspendedException catch (e) {
       if (!mounted) return;
       setState(() {
-        _pendingComments.removeWhere((c) => c['id'] == pendingId);
+        _pendingComments.removeWhere((c) => c['id'] == commentId);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(e.message)),
@@ -1042,7 +1047,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     } on FirebaseException catch (e) {
       if (!mounted) return;
       setState(() {
-        _pendingComments.removeWhere((c) => c['id'] == pendingId);
+        _pendingComments.removeWhere((c) => c['id'] == commentId);
       });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -1054,7 +1059,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
     } catch (e) {
       if (!mounted) return;
       setState(() {
-        _pendingComments.removeWhere((c) => c['id'] == pendingId);
+        _pendingComments.removeWhere((c) => c['id'] == commentId);
       });
       ScaffoldMessenger.of(
         context,
@@ -1067,8 +1072,8 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
   }
 
   Widget _buildCommentsList() {
-    return StreamBuilder<QuerySnapshot>(
-      stream: CommentService.commentsForPost(widget.postId),
+    return StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+      stream: _commentsStream,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
           logFirestoreStreamError(
@@ -1110,12 +1115,53 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
         }
 
         final firestoreComments = snapshot.data?.docs ?? [];
+        final createdAtById = <String, dynamic>{
+          for (final doc in firestoreComments) doc.id: doc.data()['createdAt'],
+        };
+        final stableIds = {
+          for (final entry in createdAtById.entries)
+            if (entry.value != null) entry.key,
+        };
+        final pendingVisible = _pendingComments
+            .where((c) => !stableIds.contains(c['id']))
+            .toList();
+        final pendingVisibleIds = {
+          for (final c in pendingVisible) c['id'],
+        };
+
+        if (pendingVisible.length != _pendingComments.length) {
+          for (final pending in _pendingComments) {
+            final id = pending['id']?.toString() ?? '';
+            if (stableIds.contains(id)) {
+              debugPrint(
+                'COMMENT_STREAM_SEEN id=$id createdAt=${createdAtById[id]}',
+              );
+            }
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            final prunedIds = _pendingComments
+                .where((c) => stableIds.contains(c['id']))
+                .map((c) => c['id'])
+                .toList();
+            setState(() {
+              _pendingComments.removeWhere(
+                (c) => stableIds.contains(c['id']),
+              );
+            });
+            for (final id in prunedIds) {
+              debugPrint('COMMENT_PENDING_PRUNED id=$id');
+            }
+          });
+        }
+
         final allComments = <Map<String, dynamic>>[
-          ..._pendingComments,
-          ...firestoreComments.map((doc) {
-            final data = doc.data() as Map<String, dynamic>;
-            return {...data, 'id': doc.id};
-          }),
+          ...pendingVisible,
+          ...firestoreComments
+              .where((doc) => !pendingVisibleIds.contains(doc.id))
+              .map((doc) {
+                return {...doc.data(), 'id': doc.id};
+              }),
         ];
 
         if (allComments.isEmpty) {
@@ -1136,6 +1182,7 @@ class _CommentsBottomSheetState extends State<_CommentsBottomSheet> {
             final commentId = comment['id']?.toString() ?? '';
 
             return CommentTile(
+              key: ValueKey(commentId),
               commentId: commentId,
               comment: comment,
               postId: widget.postId,

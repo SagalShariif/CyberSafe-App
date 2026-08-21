@@ -199,7 +199,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
           if (proceed != true) {
             return;
           }
-        } else if (moderation['is_bullying'] == true) {
+        } else if (moderation['is_bullying'] == true &&
+            MediaModerationService.hasMatchedBadWords(moderation)) {
           if (!mounted) return;
           final warning = (moderation['warning'] as Map?) ?? {};
           final transcript = (moderation['transcript'] ?? '').toString();
@@ -268,7 +269,8 @@ class _CreatePostPageState extends State<CreatePostPage> {
             return;
           }
         } else {
-          // Clean video: show full transcript before publishing (intended UX).
+          // Clean video, or classifier-only bullying with zero matched terms:
+          // allow the original (no beep-censored copy exists).
           if (!mounted) return;
           final transcript = (moderation['transcript'] ?? '').toString();
           final proceed = await showDialog<bool>(

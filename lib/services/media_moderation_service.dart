@@ -78,6 +78,13 @@ class MediaModerationService {
     return '$mediaBaseUrl$path';
   }
 
+  /// True when /moderate-video matched at least one bad-word term.
+  /// Classifier-only bullying (`is_bullying` with empty `detected_terms`) is false.
+  static bool hasMatchedBadWords(Map<String, dynamic> result) {
+    final terms = result['detected_terms'];
+    return terms is List && terms.isNotEmpty;
+  }
+
   /// Downloads the beep-censored media from /censored/... to a temp file.
   static Future<String> downloadCensoredFile(String url) async {
     debugPrint('MediaModerationService: downloading censored file $url');

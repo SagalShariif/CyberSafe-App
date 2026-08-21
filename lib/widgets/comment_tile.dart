@@ -13,12 +13,12 @@ class CommentTile extends StatelessWidget {
   final Map<String, dynamic> comment;
   final String postId;
 
-  const CommentTile({
-    super.key,
+  CommentTile({
+    Key? key,
     required this.commentId,
     required this.comment,
     required this.postId,
-  });
+  }) : super(key: key ?? ValueKey(commentId));
 
   void _openProfile(BuildContext context, String userId) {
     Navigator.of(

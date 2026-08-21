@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../models/app_user.dart';
@@ -323,6 +323,10 @@ class LiveChatCard extends StatefulWidget {
   /// the keyboard without lifting the entire Live stage.
   final double keyboardInset;
 
+  /// Test-only initial composer warning. Production callers omit this.
+  @visibleForTesting
+  final String? debugComposerWarning;
+
   const LiveChatCard({
     super.key,
     required this.liveKit,
@@ -333,6 +337,7 @@ class LiveChatCard extends StatefulWidget {
     required this.hostId,
     this.systemWelcomeText,
     this.keyboardInset = 0,
+    this.debugComposerWarning,
   });
 
   @override
@@ -403,15 +408,9 @@ class _LiveChatCardState extends State<LiveChatCard> {
     final screen = MediaQuery.sizeOf(context);
     final keyboard = widget.keyboardInset;
 
-    // Keep larger card; shrink only while keyboard is open.
-    var maxCardHeight = (screen.height * 0.32).clamp(200.0, 340.0);
-    if (keyboard > 0) {
-      maxCardHeight = (screen.height * 0.22).clamp(150.0, 220.0);
-    }
-    final maxListHeight = (maxCardHeight - 110).clamp(
-      keyboard > 0 ? 48.0 : 80.0,
-      keyboard > 0 ? 120.0 : 220.0,
-    );
+    // Cap the message list only. The composer (warning + input) keeps its
+    // intrinsic height so a bullying warning can expand without overflowing.
+    final maxListHeight = keyboard > 0 ? 120.0 : 220.0;
 
     // Mobile: full available width (parent supplies ~6–10px margins).
     // Web/tablet only: soft max so it does not stretch across huge screens.
@@ -437,7 +436,7 @@ class _LiveChatCardState extends State<LiveChatCard> {
           ],
         ),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -476,7 +475,10 @@ class _LiveChatCardState extends State<LiveChatCard> {
               ),
               const SizedBox(height: 8),
               ConstrainedBox(
-                constraints: BoxConstraints(maxHeight: maxListHeight),
+                constraints: BoxConstraints(
+                  minHeight: 0,
+                  maxHeight: maxListHeight,
+                ),
                 child: _ChatCardMessageList(
                   liveKit: widget.liveKit,
                   scrollController: _scrollController,
@@ -491,6 +493,7 @@ class _LiveChatCardState extends State<LiveChatCard> {
                 senderUid: widget.senderUid,
                 senderName: widget.senderName,
                 senderAvatar: widget.senderAvatar,
+                debugWarning: widget.debugComposerWarning,
               ),
             ],
           ),
@@ -498,22 +501,20 @@ class _LiveChatCardState extends State<LiveChatCard> {
       ),
     );
 
-    if (isWideCanvas) {
-      return Align(
-        alignment: Alignment.center,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 560,
-            maxHeight: maxCardHeight,
-          ),
-          child: SizedBox(width: double.infinity, child: card),
-        ),
-      );
-    }
+    final constrained = isWideCanvas
+        ? Align(
+            alignment: Alignment.center,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: SizedBox(width: double.infinity, child: card),
+            ),
+          )
+        : SizedBox(width: double.infinity, child: card);
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxCardHeight),
-      child: SizedBox(width: double.infinity, child: card),
+    return SafeArea(
+      top: false,
+      minimum: const EdgeInsets.only(bottom: 8),
+      child: constrained,
     );
   }
 }
@@ -542,6 +543,7 @@ class _ChatCardMessageList extends StatelessWidget {
         return ListView(
           shrinkWrap: true,
           padding: EdgeInsets.zero,
+          physics: const ClampingScrollPhysics(),
           children: [_SystemWelcomeRow(text: welcome)],
         );
       }
@@ -567,6 +569,7 @@ class _ChatCardMessageList extends StatelessWidget {
           controller: scrollController,
           shrinkWrap: true,
           padding: EdgeInsets.zero,
+          physics: const ClampingScrollPhysics(),
           itemCount: itemCount,
           itemBuilder: (context, index) {
             if (hasWelcome && index == 0) {
@@ -593,17 +596,16 @@ class _ChatCardEmpty extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 28,
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: Text(
-          'No comments yet',
-          style: TextStyle(
-            color: Colors.white.withValues(alpha: 0.4),
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-          ),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Text(
+        'No comments yet',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: Colors.white.withValues(alpha: 0.4),
+          fontSize: 12,
+          fontWeight: FontWeight.w500,
         ),
       ),
     );
@@ -825,6 +827,10 @@ class LiveChatComposer extends StatefulWidget {
   final String senderName;
   final String? senderAvatar;
 
+  /// Test-only initial warning. Production callers omit this.
+  @visibleForTesting
+  final String? debugWarning;
+
   const LiveChatComposer({
     super.key,
     required this.liveKit,
@@ -832,6 +838,7 @@ class LiveChatComposer extends StatefulWidget {
     required this.senderUid,
     required this.senderName,
     this.senderAvatar,
+    this.debugWarning,
   });
 
   @override
@@ -843,6 +850,12 @@ class _LiveChatComposerState extends State<LiveChatComposer> {
   final FocusNode _focusNode = FocusNode();
   bool _sending = false;
   String? _warning;
+
+  @override
+  void initState() {
+    super.initState();
+    _warning = widget.debugWarning;
+  }
 
   @override
   void dispose() {
@@ -965,6 +978,7 @@ class _InlineWarning extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
         child: Text(
           text,
+          softWrap: true,
           style: const TextStyle(
             color: Color(0xFFFECDD3),
             fontSize: 11,
